@@ -374,7 +374,13 @@ func (u *unit) insert(model *meta.Model, entity unsafe.Pointer, related bool) er
 // collect gathers every tracked entity and its pending changes. Relations are
 // reconciled first, because slice elements may have moved in memory, and until
 // they are matched by key, an entry's memory may hold another row.
+//
+// A context that only read, and changed nothing it read, has nothing to gather.
 func (u *unit) collect() error {
+	if u.s.tracker.Clean() {
+		return nil
+	}
+
 	entries := u.s.tracker.Entries()
 
 	// Every entry has an address of its own and the unit is new, so each gets a

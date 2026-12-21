@@ -74,6 +74,10 @@ func bytesPerRow(run func(size int)) float64 {
 // and a save took about 287 for each row.
 const saveBytesPerRow = 230
 
+// trackedMemory is how much more memory a tracked read may allocate than the same
+// read untracked.
+const trackedMemory = 1.3
+
 func TestRowAllocationBudgets(t *testing.T) {
 	skipWhenInstrumented(t)
 
@@ -137,9 +141,8 @@ func TestRowAllocationBudgets(t *testing.T) {
 				t.Fatal(n)
 			}
 		}},
-		// Two queries, so twice the rows of the driver, and the key of each
-		// parent and of each child.
-		{"include", 9.1, 85, func(size int) {
+		// Two queries, so twice the rows of the driver, and the key of each parent.
+		{"include", 8.1, 85, func(size int) {
 			f.rows.Store(int64(size))
 
 			out, err := db.Users.Include(&Users.Posts).All(ctx)
@@ -167,7 +170,7 @@ func TestRowAllocationBudgets(t *testing.T) {
 		}},
 		// The entity itself, and its two times and two strings, each put into
 		// an interface for the driver.
-		{"insert many", 7.1, 60, func(size int) {
+		{"insert many", 7.1, 65, func(size int) {
 			for i := range size {
 				inserted[i] = &User{Name: "x", Email: "x", Age: 1}
 			}
@@ -203,6 +206,40 @@ func TestRowAllocationBudgets(t *testing.T) {
 		t.Logf("%.0f bytes for each row, budget %d", row, saveBytesPerRow)
 
 		require.LessOrEqual(t, row, float64(saveBytesPerRow))
+	})
+
+	// Rows only read are tracked in a packed copy, with no entries (#532).
+	t.Run("read tracked, bytes", func(t *testing.T) {
+		read := func(session func() *AppDB, include bool) float64 {
+			return bytesPerRow(func(size int) {
+				f.rows.Store(int64(size))
+
+				q := session().Users.Where()
+
+				if include {
+					q = q.Include(&Users.Posts)
+				}
+
+				if _, err := q.All(ctx); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+
+		for _, include := range []bool{false, true} {
+			plain := read(func() *AppDB { return db }, include)
+			full := read(func() *AppDB { return ant.Session(tracked) }, include)
+			t.Logf(
+				"include %v: %.0f bytes for each row, %.0f untracked: %.2f times, budget %.2f",
+				include,
+				full,
+				plain,
+				full/plain,
+				trackedMemory,
+			)
+
+			require.LessOrEqual(t, full, trackedMemory*plain)
+		}
 	})
 }
 

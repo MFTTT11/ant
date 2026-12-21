@@ -205,6 +205,10 @@ type In struct {
 	Values []Expr
 	Sub    *Select
 	Negate bool
+	// Array asks for the values as one array where the database takes one, so
+	// that the statement is the same however many there are. Values that are not
+	// all integers or all text go as a list all the same.
+	Array bool
 }
 
 // Between tests an inclusive range.
@@ -388,7 +392,7 @@ func (q requalify) cond(c Cond) Cond {
 			Escape:  c.Escape,
 		}
 	case In:
-		return In{expr(c.Left), q.exprs(c.Values), c.Sub, c.Negate}
+		return In{expr(c.Left), q.exprs(c.Values), c.Sub, c.Negate, c.Array}
 	case Between:
 		return Between{expr(c.Left), expr(c.Low), expr(c.High)}
 	case IsNull:

@@ -2250,9 +2250,23 @@ func (r *renderer) in(c qb.In) {
 		return
 	}
 
-	// A list too long for the statement's parameters goes as one array.
-	if c.Sub == nil && !r.s.NoArrayParams && len(r.args)+len(c.Values) > r.s.ParameterLimit() {
-		if array, ok := arrayOf(c.Values); ok {
+	// A list too long for the statement's parameters goes as one array, and one
+	// asked for as an array, unless a lone value makes = the plainer condition.
+	if c.Sub == nil && !r.s.NoArrayParams {
+		var (
+			array any
+			ok    bool
+		)
+
+		if c.Array && len(c.Values) > 1 {
+			array, ok = plainArray(c.Values)
+		}
+
+		if !ok && len(r.args)+len(c.Values) > r.s.ParameterLimit() {
+			array, ok = arrayOf(c.Values)
+		}
+
+		if ok {
 			r.expr(c.Left)
 
 			if c.Negate {
@@ -2295,6 +2309,53 @@ func (r *renderer) in(c qb.In) {
 	}
 
 	r.write(")")
+}
+
+// plainArray is arrayOf for values that all convert to integers, or all to text,
+// which a driver binds as an array of the column's type whatever that is.
+func plainArray(values []qb.Expr) (any, bool) {
+	first, ok := qb.ParamOf(values[0])
+	if !ok {
+		return nil, false
+	}
+
+	// The keys of most models, with no reflection.
+	switch first.Value.(type) {
+	case int64:
+		return arrayAs[int64](values)
+	case string:
+		return arrayAs[string](values)
+	}
+
+	array, ok := arrayOf(values)
+	if !ok {
+		return nil, false
+	}
+
+	switch array.(type) {
+	case []int64, []string:
+		return array, true
+	}
+
+	return nil, false
+}
+
+// arrayAs returns values as a slice of V, or false if one is not a V.
+func arrayAs[V any](values []qb.Expr) (any, bool) {
+	out := make([]V, len(values))
+
+	for i, e := range values {
+		p, ok := qb.ParamOf(e)
+		if !ok {
+			return nil, false
+		}
+
+		if out[i], ok = p.Value.(V); !ok {
+			return nil, false
+		}
+	}
+
+	return out, true
 }
 
 // arrayOf returns values as a slice of the type each converts to, for a driver

@@ -124,6 +124,17 @@ func (fakeTx) Commit() error { return nil }
 
 func (fakeTx) Rollback() error { return nil }
 
+// CheckNamedValue takes an array as it is, as pgx does, and leaves the rest to
+// database/sql.
+func (c *fakeConn) CheckNamedValue(v *driver.NamedValue) error {
+	switch v.Value.(type) {
+	case []int64, []string:
+		return nil
+	}
+
+	return driver.ErrSkip
+}
+
 func (c *fakeConn) ExecContext(
 	_ context.Context,
 	query string,
@@ -437,6 +448,102 @@ func BenchmarkFakeInclude(b *testing.B) {
 				out, err := db.Users.Include(&Users.Posts).All(ctx)
 				if err != nil || len(out) != size || len(out[0].Posts) != 1 {
 					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkFakeIncludeFive is Include100 of tools/compare without the database:
+// 100 users with 5 posts each, in two queries.
+func BenchmarkFakeIncludeFive(b *testing.B) {
+	db, raw, f := fakeDB(b, ant.WithTracking(false))
+	ctx := context.Background()
+
+	tracked, err := ant.Wrap[AppDB](postgres.Dialect, raw)
+	require.NoError(b, err)
+
+	f.rows.Store(100)
+	f.fan.Store(5)
+
+	b.Run("database-sql", func(b *testing.B) {
+		b.ReportAllocs()
+
+		for b.Loop() {
+			rows, err := raw.QueryContext(ctx, fakeSelect)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			var (
+				out  []*User
+				ids  []int64
+				byID = map[int64]*User{}
+			)
+
+			for rows.Next() {
+				u := new(User)
+				if err := rows.Scan(
+					&u.ID,
+					&u.CreatedAt,
+					&u.UpdatedAt,
+					&u.Name,
+					&u.Email,
+					&u.Age,
+					&u.Bio,
+				); err != nil {
+					b.Fatal(err)
+				}
+
+				out, ids, byID[u.ID] = append(out, u), append(ids, u.ID), u
+			}
+
+			rows.Close()
+
+			rows, err = raw.QueryContext(
+				ctx,
+				`SELECT id, created_at, updated_at, user_id, title FROM posts WHERE user_id = ANY($1)`,
+				ids,
+			)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			for rows.Next() {
+				var p Post
+				if err := rows.Scan(
+					&p.ID,
+					&p.CreatedAt,
+					&p.UpdatedAt,
+					&p.UserID,
+					&p.Title,
+				); err != nil {
+					b.Fatal(err)
+				}
+
+				u := byID[p.UserID]
+				u.Posts = append(u.Posts, p)
+			}
+
+			rows.Close()
+
+			if len(out) != 100 || len(out[99].Posts) != 5 {
+				b.Fatal(len(out))
+			}
+		}
+	})
+
+	for name, open := range map[string]func() *AppDB{
+		"ant":         func() *AppDB { return db },
+		"ant-tracked": func() *AppDB { return ant.Session(tracked) },
+	} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				out, err := open().Users.Include(&Users.Posts).All(ctx)
+				if err != nil || len(out) != 100 || len(out[99].Posts) != 5 {
+					b.Fatal(err, len(out))
 				}
 			}
 		})

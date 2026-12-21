@@ -22,7 +22,7 @@ LIMITS = {"sec/op": 10.0, "B/op": 5.0, "allocs/op": 1.0}
 
 # What ant does without a database, at sizes that take a moment. The loops
 # written by hand on database/sql are there to compare with, not to guard.
-BENCHMARKS = "^Benchmark(Fake(Read|FindOne|Include|Insert|SaveChanges)|BuildQuery)$"
+BENCHMARKS = "^Benchmark(Fake(Read|FindOne|Include|IncludeFive|Insert|SaveChanges)|BuildQuery)$"
 SKIP = "/database-sql|//database-sql|/=10000|/many-10000"
 
 ROUNDS = int(os.environ.get("ROUNDS", "10"))

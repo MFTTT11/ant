@@ -872,6 +872,13 @@ type Snapshot struct {
 	Fields []*Field     // the fields kept, in the model's order
 	Shared []*Field     // those whose values can share memory with a copy
 
+	// Packed is a slice of the same rows in less memory: a time.Time, of three
+	// words, is an int64 there. PackedOffsets are its offsets in Fields order,
+	// and Times those of Fields it does that to.
+	Packed        reflect.Type
+	PackedOffsets []uintptr
+	Times         []int
+
 	offsets []uintptr // by field index; meaningful for the fields kept
 	kept    []bool    // by field index
 }
@@ -917,17 +924,22 @@ func (m *Model) SnapshotLayout() *Snapshot {
 		kept:    make([]bool, len(m.Fields)),
 	}
 
-	var fields []reflect.StructField
+	var fields, packed []reflect.StructField
 
 	for _, f := range m.Fields {
 		if f.Computed {
 			continue
 		}
 
-		fields = append(fields, reflect.StructField{
-			Name: "F" + strconv.Itoa(len(fields)),
-			Type: f.Type,
-		})
+		field := reflect.StructField{Name: "F" + strconv.Itoa(len(fields)), Type: f.Type}
+		fields = append(fields, field)
+
+		if f.Type == reflect.TypeFor[time.Time]() {
+			s.Times = append(s.Times, len(packed))
+			field.Type = reflect.TypeFor[int64]()
+		}
+
+		packed = append(packed, field)
 
 		s.Fields = append(s.Fields, f)
 
@@ -939,8 +951,12 @@ func (m *Model) SnapshotLayout() *Snapshot {
 	s.Type = reflect.StructOf(fields)
 	s.Slice = reflect.SliceOf(s.Type)
 
+	small := reflect.StructOf(packed)
+	s.Packed = reflect.SliceOf(small)
+
 	for i, f := range s.Fields {
 		s.offsets[f.index], s.kept[f.index] = s.Type.Field(i).Offset, true
+		s.PackedOffsets = append(s.PackedOffsets, small.Field(i).Offset)
 	}
 
 	m.snapshot.CompareAndSwap(nil, s)
@@ -1433,12 +1449,25 @@ func (m *Model) IntegerKey() bool {
 // single key of a plain integer type, which fast says. ok is false if the key is
 // NULL. The value is the one KeyOf returns, unboxed.
 func (m *Model) IntKey(entity unsafe.Pointer) (n int64, ok, fast bool) {
-	if len(m.Keys) != 1 || m.Keys[0].intKey == nil {
+	if len(m.Keys) != 1 {
 		return 0, false, false
 	}
 
-	f := m.Keys[0]
-	n, ok = f.intKey(unsafe.Add(entity, f.Offset))
+	return m.Keys[0].IntKey(entity)
+}
+
+// IntKey is Model.IntKey for the value of any field, as Key gives it.
+func (f *Field) IntKey(entity unsafe.Pointer) (n int64, ok, fast bool) {
+	return f.IntKeyAt(unsafe.Add(entity, f.Offset))
+}
+
+// IntKeyAt is IntKey for the value of f at p, wherever it lives.
+func (f *Field) IntKeyAt(p unsafe.Pointer) (n int64, ok, fast bool) {
+	if f.intKey == nil {
+		return 0, false, false
+	}
+
+	n, ok = f.intKey(p)
 
 	// A uint past math.MaxInt64 has no int64 of its own: KeyOf gives it as a
 	// uint64.

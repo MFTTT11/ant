@@ -209,16 +209,31 @@ func untrackedUnless[R any](sub *Query[R], tracked bool) *Query[R] {
 	return sub.NoTracking()
 }
 
-// groupByKey returns the parents for each key, and the keys in first-seen
-// order. Parents with a NULL key are left out.
-func groupByKey(field *meta.Field, parents []unsafe.Pointer) (map[any][]unsafe.Pointer, []any) {
-	groups := make(map[any][]unsafe.Pointer, len(parents))
-	keys := make([]any, 0, len(parents))
+// parentKeys groups the parents of an include by the key their related rows
+// refer to. A parent is known by its place among them, so that what is gathered
+// for each is kept in a slice and not in a map.
+type parentKeys struct {
+	// index holds the place in keys of each key, and ints that of each int64, as
+	// most are, which is found with nothing put on the heap.
+	index map[any]int32
+	ints  map[int64]int32
+	keys  []any // in first-seen order
+	// parents holds the places of the parents with each key.
+	parents [][]int32
+}
+
+// groupByKey groups parents by the value of field. Parents with a NULL key are
+// left out.
+func groupByKey(field *meta.Field, parents []unsafe.Pointer) *parentKeys {
+	g := &parentKeys{
+		keys:    make([]any, 0, len(parents)),
+		parents: make([][]int32, 0, len(parents)),
+	}
 
 	// Most keys have one parent, so each group starts as one cell of a block
 	// that is as long as the parents, with no room to grow: a second parent with
 	// the same key copies the group out on append.
-	cells := make([]unsafe.Pointer, len(parents))
+	cells := make([]int32, len(parents))
 
 	for i, p := range parents {
 		key, ok := field.Key(p)
@@ -226,16 +241,93 @@ func groupByKey(field *meta.Field, parents []unsafe.Pointer) (map[any][]unsafe.P
 			continue
 		}
 
-		group, seen := groups[key]
+		at, seen := g.find(key)
 		if !seen {
-			keys = append(keys, key)
-			group = cells[i : i : i+1]
+			at = g.add(key, len(parents))
+			g.parents[at] = cells[i : i : i+1]
 		}
 
-		groups[key] = append(group, p)
+		g.parents[at] = append(g.parents[at], int32(i))
 	}
 
-	return groups, keys
+	return g
+}
+
+// find returns the place of key.
+func (g *parentKeys) find(key any) (int32, bool) {
+	if n, ok := key.(int64); ok {
+		at, seen := g.ints[n]
+
+		return at, seen
+	}
+
+	at, seen := g.index[key]
+
+	return at, seen
+}
+
+// add gives a new key a place, with no parents yet. most is how many keys there
+// may be.
+func (g *parentKeys) add(key any, most int) int32 {
+	at := int32(len(g.keys))
+	g.keys = append(g.keys, key)
+	g.parents = append(g.parents, nil)
+
+	if n, ok := key.(int64); ok {
+		if g.ints == nil {
+			g.ints = make(map[int64]int32, most)
+		}
+
+		g.ints[n] = at
+
+		return at
+	}
+
+	if g.index == nil {
+		g.index = make(map[any]int32, most)
+	}
+
+	g.index[key] = at
+
+	return at
+}
+
+// of returns the places of the parents whose key field holds in a related row.
+func (g *parentKeys) of(field *meta.Field, row unsafe.Pointer) []int32 {
+	var (
+		at   int32
+		seen bool
+	)
+
+	if n, ok, fast := field.IntKey(row); fast {
+		if !ok {
+			return nil
+		}
+
+		at, seen = g.ints[n]
+	} else if key, ok := field.Key(row); ok {
+		at, seen = g.find(key)
+	}
+
+	if !seen {
+		return nil
+	}
+
+	return g.parents[at]
+}
+
+// boundKeys returns keys as the values of an IN. They are bound from one block,
+// by pointer, which puts each in its qb.Expr with no allocation.
+func boundKeys(keys []any) []qb.Expr {
+	values := make([]qb.Expr, len(keys))
+	params := make([]qb.Param, len(keys))
+
+	for i, k := range keys {
+		params[i].Value = k
+		values[i] = &params[i]
+	}
+
+	return values
 }
 
 // fetchRelated returns the rows of sub whose column field is one of keys.
@@ -252,19 +344,12 @@ func fetchRelated[R any](
 	var out []*R
 
 	for batch := range slices.Chunk(keys, loadSize(sub.state.dialect)) {
-		// The values are bound from one block, by pointer, which puts each in
-		// its qb.Expr with no allocation.
-		values := make([]qb.Expr, len(batch))
-		params := make([]qb.Param, len(batch))
-
-		for i, k := range batch {
-			params[i].Value = k
-			values[i] = &params[i]
-		}
-
 		q := sub.next()
 
-		q.where = append(q.where, qb.In{Left: q.sources[0].col(field), Values: values})
+		q.where = append(
+			q.where,
+			qb.In{Left: q.sources[0].col(field), Values: boundKeys(batch), Array: true},
+		)
 
 		q.need(field)
 
@@ -371,11 +456,10 @@ func loadPivot[R any](
 	sub *Query[R],
 	r *meta.Relation,
 	link meta.Link,
-	groups map[any][]unsafe.Pointer,
-	keys []any,
-) (map[any][]unsafe.Pointer, []any, *meta.Field, error) {
+	groups *parentKeys,
+) (*parentKeys, *meta.Field, error) {
 	if sub.state == nil {
-		return nil, nil, nil, ErrNotOpen
+		return nil, nil, ErrNotOpen
 	}
 
 	p := r.Pivot
@@ -384,11 +468,11 @@ func loadPivot[R any](
 
 	if limited {
 		if err := sub.readyToRead(); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 
 		if field = link.Target.Key(); field == nil {
-			return nil, nil, nil, fmt.Errorf(
+			return nil, nil, fmt.Errorf(
 				"%w: Limit and Offset on %s.%s need a single-column key on %s",
 				ErrNoKey,
 				r.Owner.Type.Name(),
@@ -398,24 +482,20 @@ func loadPivot[R any](
 		}
 	}
 
-	targets := map[any][]unsafe.Pointer{}
+	targets := &parentKeys{}
 
-	var foreign []any
-
-	for batch := range slices.Chunk(keys, loadSize(sub.state.dialect)) {
-		values := make([]qb.Expr, len(batch))
-
-		for i, k := range batch {
-			values[i] = qb.Param{Value: k}
-		}
+	for batch := range slices.Chunk(groups.keys, loadSize(sub.state.dialect)) {
+		values := boundKeys(batch)
 
 		stmt := &qb.Select{
 			Columns: []qb.Selected{
 				{Value: qb.Column{Name: p.Local}},
 				{Value: qb.Column{Name: p.Foreign}},
 			},
-			From:  qb.Source{Table: p.Table},
-			Where: []qb.Cond{qb.In{Left: qb.Column{Name: p.Local}, Values: values}},
+			From: qb.Source{Table: p.Table},
+			Where: []qb.Cond{
+				qb.In{Left: qb.Column{Name: p.Local}, Values: values, Array: true},
+			},
 		}
 
 		if limited {
@@ -424,25 +504,29 @@ func loadPivot[R any](
 
 		rows, err := sub.state.query(ctx, stmt)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 
 		pairs, err := collectKeys(rows, link.Local, field)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 
 		for _, pair := range pairs {
 			local, key := pair[0], pair[1]
-			if _, seen := targets[key]; !seen {
-				foreign = append(foreign, key)
+
+			at, seen := targets.find(key)
+			if !seen {
+				at = targets.add(key, len(pairs))
 			}
 
-			targets[key] = append(targets[key], groups[local]...)
+			if from, ok := groups.find(local); ok {
+				targets.parents[at] = append(targets.parents[at], groups.parents[from]...)
+			}
 		}
 	}
 
-	return targets, foreign, field, nil
+	return targets, field, nil
 }
 
 // pivotWindow returns the statement that pairs each parent in values with the
@@ -480,7 +564,7 @@ func (q *Query[T]) pivotWindow(
 		},
 	})
 
-	inner.Where = append(slices.Clip(inner.Where), qb.In{Left: owner, Values: values})
+	inner.Where = append(slices.Clip(inner.Where), qb.In{Left: owner, Values: values, Array: true})
 
 	return q.window(inner, []qb.Selected{
 		{Value: qb.Column{Alias: partitionAlias, Name: parent}},
@@ -491,6 +575,17 @@ func (q *Query[T]) pivotWindow(
 // distinct drops repeated parents, as from Load given one entity twice, so that
 // each gets its related rows once.
 func distinct(parents []unsafe.Pointer) []unsafe.Pointer {
+	// The rows of one query lie in memory in the order they were read, mostly.
+	rising := true
+
+	for i := 1; i < len(parents) && rising; i++ {
+		rising = uintptr(parents[i-1]) < uintptr(parents[i])
+	}
+
+	if rising {
+		return parents
+	}
+
 	seen := make(map[unsafe.Pointer]bool, len(parents))
 
 	return slices.DeleteFunc(slices.Clone(parents), func(p unsafe.Pointer) bool {
@@ -515,7 +610,7 @@ func loadMany[R any](
 	parents []unsafe.Pointer,
 ) error {
 	parents = distinct(parents)
-	groups, keys := groupByKey(link.Local, parents)
+	groups := groupByKey(link.Local, parents)
 
 	q := sub.next()
 	q.inSlice = true
@@ -525,7 +620,7 @@ func loadMany[R any](
 
 	if r.Pivot != nil {
 		var err error
-		if groups, keys, field, err = loadPivot(ctx, sub, r, link, groups, keys); err != nil {
+		if groups, field, err = loadPivot(ctx, sub, r, link, groups); err != nil {
 			return err
 		}
 
@@ -533,41 +628,39 @@ func loadMany[R any](
 		q.limit, q.offset = nil, nil
 	}
 
-	children, err := fetchRelated(ctx, q, field, keys)
+	children, err := fetchRelated(ctx, q, field, groups.keys)
 	if err != nil {
 		return err
 	}
 
 	// The parents of each row, found once.
-	owners := make([][]unsafe.Pointer, len(children))
+	owners := make([][]int32, len(children))
 
 	// The rows are counted for each parent first, so that each slice is cut to
 	// its size from a block, not grown one row at a time: growing costs an
 	// allocation for most rows and leaves up to half of a slice unused. A slice
 	// with no room moves on the next append, and the tracker follows a tracked
 	// element there by its key (unit.reconcile and unit.adopt).
-	counts := make(map[unsafe.Pointer]int, len(parents))
+	counts := make([]int, len(parents))
 	total := 0
 
 	for i, child := range children {
-		if key, ok := field.Key(unsafe.Pointer(child)); ok {
-			owners[i] = groups[key]
+		owners[i] = groups.of(field, unsafe.Pointer(child))
+		total += len(owners[i])
 
-			for _, p := range owners[i] {
-				counts[p]++
-				total++
-			}
+		for _, p := range owners[i] {
+			counts[p]++
 		}
 	}
 
-	loaded := make(map[unsafe.Pointer][]R, len(counts))
+	// A parent with no rows gets an empty slice, which says it was loaded.
+	loaded := make([][]R, len(parents))
 
 	var block []R
 
 	for i, child := range children {
 		for _, p := range owners[i] {
-			elements, started := loaded[p]
-			if !started {
+			if loaded[p] == nil {
 				// A block holds the rows of many parents, as a block of entities
 				// does, and is never larger than that, unless one parent needs
 				// more.
@@ -576,16 +669,16 @@ func loadMany[R any](
 					block = make([]R, max(n, min(total, entityBlock)))
 				}
 
-				elements, block = block[:0:n], block[n:]
+				loaded[p], block = block[:0:n], block[n:]
 				total -= n
 			}
 
-			loaded[p] = append(elements, *child)
+			loaded[p] = append(loaded[p], *child)
 		}
 	}
 
-	for _, p := range parents {
-		elements := loaded[p]
+	for i, p := range parents {
+		elements := loaded[i]
 		if elements == nil {
 			elements = []R{}
 		}
@@ -600,7 +693,13 @@ func loadMany[R any](
 	}
 
 	if sub.state != nil && sub.tracked() {
-		trackMany[R](sub.state, r, link, parents, sub.includes)
+		// What the elements loaded themselves is recorded on their entries.
+		put := len(sub.includes) == 0 &&
+			sub.state.tracker.LoadRelated(r, link.Target, parents, track.SlicesOf(loaded))
+
+		if !put {
+			trackMany[R](sub.state, r, link, parents, sub.includes)
+		}
 	}
 
 	return nil
@@ -704,14 +803,15 @@ func loadOne[R any](
 	sub *Query[R],
 	parents []unsafe.Pointer,
 ) error {
-	groups, keys := groupByKey(link.Local, morphParents(r, parents))
+	eligible := morphParents(r, parents)
+	groups := groupByKey(link.Local, eligible)
 
 	// The field of a row that says whose it is.
 	field := link.Foreign
 
 	if r.Pivot != nil {
 		var err error
-		if groups, keys, field, err = loadPivot(ctx, sub, r, link, groups, keys); err != nil {
+		if groups, field, err = loadPivot(ctx, sub, r, link, groups); err != nil {
 			return err
 		}
 
@@ -720,28 +820,30 @@ func loadOne[R any](
 		sub.limit, sub.offset = nil, nil
 	}
 
-	children, err := fetchRelated(ctx, sub, field, keys)
+	children, err := fetchRelated(ctx, sub, field, groups.keys)
 	if err != nil {
 		return err
 	}
 
-	loaded := make(map[unsafe.Pointer]*R, len(parents))
+	loaded := make([]*R, len(eligible))
 
 	for _, child := range children {
-		key, ok := field.Key(unsafe.Pointer(child))
-		if !ok {
-			continue
-		}
-
-		for _, p := range groups[key] {
-			if _, seen := loaded[p]; !seen {
+		for _, p := range groups.of(field, unsafe.Pointer(child)) {
+			if loaded[p] == nil {
 				loaded[p] = child
 			}
 		}
 	}
 
-	for _, p := range parents {
-		*slot[*R](p, r) = loaded[p]
+	// A row of another type in the same table has no related row of this one.
+	if len(eligible) < len(parents) {
+		for _, p := range parents {
+			*slot[*R](p, r) = nil
+		}
+	}
+
+	for i, p := range eligible {
+		*slot[*R](p, r) = loaded[i]
 	}
 
 	if sub.state != nil && sub.tracked() {
