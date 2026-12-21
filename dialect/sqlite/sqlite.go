@@ -42,6 +42,7 @@ var syntax = dialect.Syntax{
 	BareSets:      true,
 	ValuesUnion:   true,
 	UntypedValues: true,
+	UpdateFrom:    true,
 	NoEnumTypes:   true,
 	UTCTimes:      true,
 	// The layout SQLite's date(), julianday() and strftime() read, and the one

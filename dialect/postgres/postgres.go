@@ -17,6 +17,7 @@ type impl struct{}
 // strings, where a backslash escapes the next character.
 var syntax = dialect.Syntax{
 	IntegerDiv:              "div",
+	UpdateFrom:              true,
 	EStringBackslashEscapes: true,
 	NestedComments:          true,
 }

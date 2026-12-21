@@ -125,6 +125,10 @@ type Syntax struct {
 	// for a database that takes their types from the values. PostgreSQL needs a
 	// cast to the column's type on each, or it reads them as text.
 	UntypedValues bool
+	// UpdateFrom says an UPDATE can read other sources, as UPDATE t SET ... FROM
+	// (VALUES ...) AS v WHERE t.id = v.id, so that SaveChanges writes changed
+	// rows together.
+	UpdateFrom bool
 	// WrapLimitedIn puts a derived table around a subquery with a LIMIT or an
 	// OFFSET inside IN, for a database that refuses it directly.
 	WrapLimitedIn bool

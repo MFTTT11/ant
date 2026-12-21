@@ -6,7 +6,7 @@ status: active
 tags: [shape-cache, IntKey, Snapshot, reconcile, adopt, Static, Include, identity-map]
 issues: [138]
 related: [107]
-changed_by: []
+changed_by: [264]
 code: [query_plan.go, internal/meta/meta.go, internal/track/track.go, track_unit.go]
 tests: [query_plan_internal_test.go, tests/benchmarks/budget_test.go, tests/features/change_tracking/probes_test.go]
 ---

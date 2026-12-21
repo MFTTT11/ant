@@ -86,6 +86,18 @@ func (b *rowBlock) row(i int, columns []*meta.Field, entity unsafe.Pointer) []qb
 	return row
 }
 
+// put sets column j of row i to v, a value of f.
+func (b *rowBlock) put(i, j int, f *meta.Field, v any) {
+	p := &b.params[i*b.width+j]
+	*p = fieldParam(f, v)
+	b.cells[i*b.width+j] = p
+}
+
+// cellsOf returns row i.
+func (b *rowBlock) cellsOf(i int) []qb.Expr {
+	return b.cells[i*b.width : (i+1)*b.width : (i+1)*b.width]
+}
+
 // SetExpr assigns an expression to field, such as another column.
 func SetExpr[V any](field *V, value Expr[V]) Assignment {
 	f, model, err := fieldOf(field)

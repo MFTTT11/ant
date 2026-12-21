@@ -1,0 +1,28 @@
+---
+id: 265
+title: "Changed rows of one model share an UPDATE"
+area: tracking
+status: active
+tags: [SaveChanges, batch, UPDATE FROM, VALUES, UpdateFrom, unique, ConcurrencyError, postgres, sqlite]
+issues: [529]
+related: [107, 252]
+changed_by: []
+code: [track_unit.go, dialect/render.go, dialect/syntax.go]
+tests: [tests/features/change_tracking/batched_updates_test.go, dialect/rows_test.go]
+---
+
+# 265. Changed rows of one model share an UPDATE
+
+**In short:** on PostgreSQL and SQLite, `SaveChanges` writes up to 200 rows whose same columns changed as `UPDATE ... FROM (VALUES ...)`; a row that needs a check, a hook or a read of its own is still written alone.
+
+## Decision
+
+A save of 500 changed rows made 500 round trips (#529). Rows next to each other in the save, of one model and with the same changed columns, now share a statement that joins the table to their new values by key. If it wrote fewer rows than it was given, the save looks for the first one missing and fails with the same `ConcurrencyError` as before.
+
+**Written alone:** a row of a model with a version or a token, with update hooks or `Validate`, or with columns the database fills on every write; one whose foreign key a relation sets; and any row in a save without a transaction, where the rows before a failure stay.
+
+**A unique column among the changed ones** also keeps rows apart. PostgreSQL checks a unique index row by row, in an order it picks, so a save that moves rows one by one into the place the last one left would fail at random. Only uniqueness the models declare is known. A database with a unique index they do not mention can refuse such a save: declare the index.
+
+**Types.** PostgreSQL reads a bound value in a `VALUES` list as text. Casting each to the type ant would give the column was rejected, since the database may have another. The first row of the list is instead `(NULL::"table")."column"` for each column, so the values after it take the column's real type, and the key of that row is NULL and matches nothing.
+
+**MySQL, MariaDB and SQL Server** still write one statement a row. MySQL's form joins a derived table whose text has the connection's collation, which it refuses to compare with a key of another, and none of the three has a type for the values to take from the table.

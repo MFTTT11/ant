@@ -1053,6 +1053,7 @@ func (r *renderer) source(s qb.Source) {
 		r.valuesUnion(s.Values)
 	case s.Values != nil:
 		r.write("(VALUES ")
+		r.typedNulls(s.Values)
 
 		list(r, s.Values.Rows, func(row []qb.Expr) {
 			r.write("(")
@@ -1075,6 +1076,27 @@ func (r *renderer) source(s qb.Source) {
 		list(r, s.Values.Columns, r.quote)
 		r.write(")")
 	}
+}
+
+// typedNulls writes the first row of a VALUES list with Like: the columns of a
+// NULL row of that table. PostgreSQL gives each column of a VALUES list the type
+// its typed values have, so the bound ones after it get the type they would get if
+// assigned to the table's column, whatever that is in the database.
+func (r *renderer) typedNulls(v *qb.Values) {
+	if v.Like == nil || r.s.UntypedValues {
+		return
+	}
+
+	r.write("(")
+
+	list(r, v.Of, func(column string) {
+		r.write("(NULL::")
+		r.table(v.Like)
+		r.write(").")
+		r.quote(column)
+	})
+
+	r.write("), ")
 }
 
 // valuesUnion writes VALUES rows as SELECTs, the first of which names the columns.
@@ -1837,6 +1859,16 @@ func (r *renderer) update(s *qb.Update) {
 	r.writes(s.Table, func() {
 		r.assignments(s.Set)
 		r.output(s.Returning, "INSERTED")
+
+		if s.From != nil {
+			if !r.s.UpdateFrom && r.err == nil {
+				r.err = fmt.Errorf("%w: UPDATE ... FROM", errs.ErrUnsupported)
+			}
+
+			r.write(" FROM ")
+			r.source(*s.From)
+		}
+
 		r.where(s.Where)
 	})
 

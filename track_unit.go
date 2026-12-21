@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"time"
 	"unsafe"
 
@@ -1509,6 +1510,16 @@ func (u *unit) run(ctx context.Context) error {
 					continue
 				}
 
+				if batch, passed := u.updateBatch(ctx, order[i:]); passed > 0 {
+					if err := u.updateAll(ctx, to, batch); err != nil {
+						return err
+					}
+
+					i += passed
+
+					continue
+				}
+
 				n := order[i]
 				i++
 
@@ -2204,6 +2215,256 @@ func keyConditions(model *meta.Model, entity unsafe.Pointer) []qb.Cond {
 	return out
 }
 
+// updateBatch returns the nodes at the start of order that can share one UPDATE:
+// tracked rows of one model with the same changed columns, with nothing that needs
+// a row written by itself. That is a hook, a version or token to check, a column
+// to read back, a foreign key to assign, or a unique column among those changed:
+// the rows of one statement are written in no given order, and a value one row
+// gives up may be the one another takes.
+//
+// passed is how many nodes of order that deals with: the batch, which can be one
+// row or none, and those with nothing to write among and after it, so that none is
+// compared with its snapshot twice. It is 0 if the first node is not one this can
+// tell of.
+func (u *unit) updateBatch(ctx context.Context, order []*node) (batch []*node, passed int) {
+	first := order[0]
+	if !u.batchesUpdates(ctx, first.model) || !first.plainUpdate() {
+		return nil, 0
+	}
+
+	changed := first.pending(nil)
+	if len(changed) == 0 {
+		return nil, 1
+	}
+
+	first.changed = changed
+	batch, passed = []*node{first}, 1
+
+	if uniqueAmong(first.model, changed) {
+		return batch, passed
+	}
+
+	// Each row binds its key, its changed columns and a stamp.
+	limit := min(
+		insertBatchLimit,
+		dialect.SyntaxOf(u.s.dialect).ParameterLimit()/(len(first.model.Keys)+len(changed)+1),
+	)
+
+	var rows map[rowID]bool
+
+	for i, n := range order[1:] {
+		if n.model != first.model || !n.plainUpdate() || len(batch) == limit {
+			break
+		}
+
+		pending := n.pending(nil)
+		if len(pending) == 0 {
+			passed = i + 2
+
+			continue
+		}
+
+		if !slices.Equal(pending, changed) {
+			break
+		}
+
+		if rows == nil {
+			rows = map[rowID]bool{first.row(): true}
+		}
+
+		// Another instance of a row in the batch is written after it, as its own.
+		row := n.row()
+		if rows[row] {
+			break
+		}
+
+		rows[row] = true
+		n.changed = pending
+		batch, passed = append(batch, n), i+2
+	}
+
+	return batch, passed
+}
+
+// batchesUpdates reports whether rows of model may share an UPDATE.
+func (u *unit) batchesUpdates(ctx context.Context, model *meta.Model) bool {
+	// Without a transaction, rows before a failure must stay, so each goes alone.
+	if !u.s.settings.autoTx || !dialect.SyntaxOf(u.s.dialect).UpdateFrom || model.ReadOnly ||
+		len(model.Keys) == 0 || len(model.Tokens()) > 0 {
+		return false
+	}
+
+	if hooks := hooksOf(model); ctx.Value(skipHooks{}) == nil &&
+		(hooks.validate || hooks.beforeUpdate || hooks.afterUpdate) {
+		return false
+	}
+
+	// Those the database fills on every write are read back for each row.
+	return !slices.ContainsFunc(model.Fields, func(f *meta.Field) bool {
+		return f.ReadOnly && !f.Computed && !f.WriteOnly
+	})
+}
+
+// plainUpdate reports whether n is a tracked row, where it was tracked, whose
+// changes are those of its own fields.
+func (n *node) plainUpdate() bool {
+	return !n.insert && !n.remove && n.writing == nil && n.entry != nil &&
+		n.entity == n.entry.Entity && n.entry.HasOriginal()
+}
+
+// uniqueAmong reports whether a write of fields can meet a unique index of model.
+func uniqueAmong(model *meta.Model, fields []*meta.Field) bool {
+	if slices.ContainsFunc(fields, func(f *meta.Field) bool { return f.Unique }) {
+		return true
+	}
+
+	return slices.ContainsFunc(model.Indexes, func(idx *meta.Index) bool {
+		// What a predicate or an expression reads is not known.
+		return idx.Unique &&
+			(idx.Where != "" || slices.ContainsFunc(idx.Parts, func(p meta.IndexPart) bool {
+				return p.Field == nil || slices.Contains(fields, p.Field)
+			}))
+	})
+}
+
+// updateAll writes the rows of an updateBatch.
+func (u *unit) updateAll(ctx context.Context, to exec.Executor, batch []*node) error {
+	if len(batch) == 1 {
+		return u.write(ctx, to, batch[0], nil)
+	}
+
+	if len(batch) > 1 {
+		if err := u.updateMany(ctx, to, batch); err != nil {
+			return err
+		}
+	}
+
+	for _, n := range batch {
+		n.wrote = true
+	}
+
+	return nil
+}
+
+// updateMany writes a batch in one statement, which joins the table to the new
+// values by key.
+func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) error {
+	const rows = "ant_rows"
+
+	model := batch[0].model
+
+	for _, n := range batch {
+		if err := n.checkRules(ctx); err != nil {
+			return err
+		}
+
+		u.stampUpdate(n)
+	}
+
+	fields := slices.Concat(model.Keys, batch[0].changed)
+	values := &qb.Values{
+		Columns: make([]string, len(fields)),
+		Rows:    make([][]qb.Expr, len(batch)),
+		Like:    model.Table,
+		Of:      make([]string, len(fields)),
+	}
+	stmt := &qb.Update{Table: model.Table, From: &qb.Source{Values: values, Alias: rows}}
+
+	for j, f := range fields {
+		// Names of their own, so that a filter's column can only be the table's.
+		name := "ant_" + strconv.Itoa(j)
+		values.Columns[j], values.Of[j] = name, f.Column
+
+		if j < len(model.Keys) {
+			stmt.Where = append(stmt.Where, qb.Compare{
+				Left:  model.ColumnOf(f),
+				Op:    qb.OpEq,
+				Right: qb.Column{Alias: rows, Name: name},
+			})
+		} else {
+			stmt.Set = append(stmt.Set, qb.Assignment{
+				Column: f.Column,
+				Value:  qb.Column{Alias: rows, Name: name},
+			})
+		}
+	}
+
+	stmt.Where = append(stmt.Where, writeFilters(model)...)
+
+	block := newRowBlock(len(batch), len(fields))
+
+	for i, n := range batch {
+		for j, f := range fields {
+			v := f.Value(n.entity)
+
+			if j < len(model.Keys) {
+				v = n.entry.OriginalValue(f)
+			}
+
+			block.put(i, j, f, v.Interface())
+		}
+
+		values.Rows[i] = block.cellsOf(i)
+	}
+
+	affected, err := u.s.runOn(ctx, to, stmt)
+	if err != nil {
+		return err
+	}
+
+	if affected < int64(len(batch)) {
+		return u.missing(ctx, to, batch)
+	}
+
+	return nil
+}
+
+// missing returns the error of the first row of batch that an update did not find.
+func (u *unit) missing(ctx context.Context, to exec.Executor, batch []*node) error {
+	for _, n := range batch {
+		where, err := n.keyCondition()
+		if err != nil {
+			return err
+		}
+
+		found, err := u.matchesOne(ctx, to, n.model, append(where, writeFilters(n.model)...))
+		if err != nil {
+			return err
+		}
+
+		if !found {
+			key, _ := n.model.KeyOf(n.entity)
+
+			return &ConcurrencyError{Model: n.model.Type.Name(), Key: key}
+		}
+	}
+
+	// It is back, put there by another transaction since.
+	return &ConcurrencyError{Model: batch[0].model.Type.Name()}
+}
+
+// stampUpdate sets the UpdatedAt of a row about to be updated. One the application
+// set is kept, but a zero one is stamped: it is what a struct decoded from a
+// request body holds, put in place of a loaded entity, not a time anyone chose
+// (#152).
+func (u *unit) stampUpdate(n *node) {
+	updated := n.model.Updated
+	if updated == nil || !n.writesInto() {
+		return
+	}
+
+	set := slices.Contains(n.changed, updated)
+
+	if entity := n.entity; !set || updated.Value(entity).IsZero() {
+		u.replacing(n, updated)
+		setTime(updated, entity, u.s.settings.timestamp())
+
+		if !set {
+			n.changed = append(n.changed, updated)
+		}
+	}
+}
+
 func (u *unit) update(ctx context.Context, to exec.Executor, n *node) error {
 	where, err := n.keyCondition()
 	if err != nil {
@@ -2214,21 +2475,7 @@ func (u *unit) update(ctx context.Context, to exec.Executor, n *node) error {
 		return fmt.Errorf("%w: %s", ErrReadOnly, n.model.Type.Name())
 	}
 
-	// An UpdatedAt the application set is kept, but a zero one is stamped: it is
-	// what a struct decoded from a request body holds, put in place of a loaded
-	// entity, not a time anyone chose (#152).
-	if updated := n.model.Updated; updated != nil && n.writesInto() {
-		set := slices.Contains(n.changed, updated)
-
-		if entity := n.entity; !set || updated.Value(entity).IsZero() {
-			u.replacing(n, updated)
-			setTime(updated, entity, u.s.settings.timestamp())
-
-			if !set {
-				n.changed = append(n.changed, updated)
-			}
-		}
-	}
+	u.stampUpdate(n)
 
 	byKey := slices.Clip(where)
 	where = append(where, u.tokenConditions(n)...)

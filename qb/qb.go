@@ -578,6 +578,11 @@ type Source struct {
 type Values struct {
 	Columns []string
 	Rows    [][]Expr
+	// Like, if set, gives the columns the types of the columns Of of table Like,
+	// on a database that would otherwise read bound values as text. It adds a
+	// row of NULLs there, which a condition on a key never matches.
+	Like *TableRef
+	Of   []string
 }
 
 // JoinKind is the type of a join.
@@ -668,10 +673,12 @@ type Insert struct {
 	Returning []Selected
 }
 
-// Update is an UPDATE statement.
+// Update is an UPDATE statement. From, on a database whose syntax has it
+// (dialect.Syntax.UpdateFrom), is a source its values and conditions may read.
 type Update struct {
 	Table     *TableRef
 	Set       []Assignment
+	From      *Source
 	Where     []Cond
 	Returning []Selected
 }

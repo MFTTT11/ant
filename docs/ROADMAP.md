@@ -309,7 +309,7 @@ The work keeps to these. A change that breaks one needs a decision.
 - [x] Saving disconnected graphs: `ant.TrackGraph(ctx, db, root, fn)`
 - [x] Skip association saves: `db.Users.InsertOnly(ctx, u)`
 - [x] Batched `SaveChanges` statements
-  - Inserts only, up to 200 rows a statement. A model with insert hooks, a `.Touch()` relation, or a `WithoutAutoTx` save is written one row at a time, because each of those needs a result per row. Updates stay one statement each, since a shared statement could only apply one set of columns.
+  - Up to 200 rows a statement. A model with insert hooks, a `.Touch()` relation, or a `WithoutAutoTx` save is written one row at a time, because each of those needs a result per row. Updates of rows whose same columns changed share a statement on PostgreSQL and SQLite (decision 265), unless a row has a version, a hook, or a changed unique column.
 - [x] Batched bulk insert: `db.Users.InsertMany(ctx, users, ant.BatchSize(500))`
 - [x] Insert from a query: `db.Users.InsertFrom(ctx, ant.Project[T](q, mappings...))`, with `ant.WithConflict` to skip or update rows a unique constraint holds
 - [x] Insert ignoring conflicts: `ant.OnConflict(&Users.Email).DoNothing()`

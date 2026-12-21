@@ -140,7 +140,9 @@ Names, comments and strings are left alone as each database writes them: a name 
 
 `ILike` ignores case on every database: natively on PostgreSQL, and as `LOWER(column) LIKE LOWER(pattern)` on the others. SQLite's `LOWER` folds ASCII letters only, so there `ILike(&Name, "JOSÉ")` does not find `José`. Accents count on PostgreSQL, SQLite and SQL Server, and not under MySQL's and MariaDB's defaults. For the same rows everywhere, give the column the collation you mean in its DDL, or store a normalized copy, such as an email in lower case, and compare that. `Collate` sets one for a single comparison, by a name each database spells its own way. SQL Server takes the name bare, so there it must be letters, digits and underscores, such as `Latin1_General_BIN`.
 
-**Parameters.** Limits differ: 65,535 on PostgreSQL and MySQL, 32,766 on SQLite, and about 2,100 on SQL Server, where ant stays at 2,000. `InsertMany`, `SaveChanges`, and `Include` split their work to fit. Your own `In` with a long list does not.
+**Updates in `SaveChanges`.** On PostgreSQL and SQLite, rows of one model whose same columns changed are written up to 200 at a time, as `UPDATE ... FROM` a list of values. On MySQL, MariaDB and SQL Server each changed row is a statement of its own.
+
+**Parameters.** Limits differ: 65,535 on PostgreSQL and MySQL, 32,766 on SQLite, and about 2,100 on SQL Server, where ant stays at 2,000. `InsertMany`, `SaveChanges`, and `Include` split their work to fit. On PostgreSQL an `Include` binds its keys as one array. Your own `In` with a long list does not.
 
 **JSON.** A probe into an `ant.JSON` column, as `&Users.Meta.V.Address.City`, and `ant.JSONText`, `JSONContains`, `JSONHasKey`, `JSONHas` and `JSONLength` work on all five databases, each in its own syntax (decisions 217 and 218): `->`/`->>` and jsonb operators on PostgreSQL, `JSON_EXTRACT`, `JSON_VALUE` and `JSON_CONTAINS` on MySQL (8.0.21 or later) and MariaDB, `json_extract`, `json_type` and `json_each` on SQLite, and `JSON_VALUE`, `JSON_QUERY` and `OPENJSON` on SQL Server. A missing key and a JSON null read as NULL everywhere. What still differs:
 
