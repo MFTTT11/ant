@@ -19,7 +19,7 @@ integration = go test -count=1 -parallel $(PARALLEL) $(TESTFLAGS) $(cover_flags)
 MODULES := . tools/antvet tools/antfmt tools/compare contrib/otel
 NESTED_MODULES := $(filter-out .,$(MODULES))
 
-.PHONY: build tidy deps bench test test-modules cover cover-modules lint vet govet layout golangci golangci-modules staticcheck fmt db-up db-down dialect-tests test-integration test-pg test-mysql test-mariadb test-sqlite test-mssql
+.PHONY: build tidy deps bench budgets bench-compare test test-modules cover cover-modules lint vet govet layout golangci golangci-modules staticcheck fmt db-up db-down dialect-tests test-integration test-pg test-mysql test-mariadb test-sqlite test-mssql
 
 build:
 	@for module in $(MODULES); do (cd $$module && go build -o /dev/null ./...) || exit 1; done
@@ -96,6 +96,17 @@ cover-modules:
 
 bench:
 	go test -run '^$$' -bench . -benchtime 2s ./tests/benchmarks/
+
+# budgets holds hot paths to a number of allocations. They skip under -race and
+# coverage, which change the numbers, so CI runs them here, with neither.
+budgets:
+	go test -count=1 -run Budgets -v ./tests/benchmarks
+
+# bench-compare runs the benchmarks that need no database on this tree and on
+# BASE, and fails if one got worse. It takes a few minutes: leave the machine be.
+BASE ?= origin/main
+bench-compare:
+	python3 .github/scripts/bench_compare.py $(BASE)
 
 # fmt lays the code out, in two rounds because one tool's line breaks can give the
 # other something to do. lint fails on anything fmt would change.

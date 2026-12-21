@@ -30,9 +30,8 @@ func unconnected(t testing.TB) *AppDB {
 // skipWhenInstrumented skips an allocation budget under the race detector,
 // which drops a random share of what goes back into a sync.Pool so that counts
 // move from run to run, and under coverage, whose counters change what the
-// compiler inlines and so what escapes. The jobs that run the tests with
-// neither, as the MySQL, MariaDB and SQL Server jobs in CI do, enforce the
-// budgets.
+// compiler inlines and so what escapes. make budgets runs them with neither, and
+// so does a job of CI's.
 func skipWhenInstrumented(t *testing.T) {
 	t.Helper()
 

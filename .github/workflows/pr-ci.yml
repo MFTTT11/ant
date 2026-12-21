@@ -263,15 +263,16 @@ jobs:
           key: ${{ steps.go.outputs.key }}
 
   # test is the required check. It passes when the two jobs that test on
-  # PostgreSQL passed, or all skipped on a change to docs alone. It reads vet
-  # too: when vet fails the tests skip, and that skip must not pass as a run.
+  # PostgreSQL and the allocation budgets passed, or all skipped on a change to
+  # docs alone. It reads vet too: when vet fails the tests skip, and that skip
+  # must not pass as a run.
   test:
-    needs: [vet, postgres, probes]
+    needs: [vet, postgres, probes, budgets]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - env:
-          RESULTS: ${{ needs.vet.result }} ${{ needs.postgres.result }} ${{ needs.probes.result }}
+          RESULTS: ${{ needs.vet.result }} ${{ needs.postgres.result }} ${{ needs.probes.result }} ${{ needs.budgets.result }}
         run: |
           for result in $RESULTS; do
             case $result in
@@ -391,6 +392,43 @@ jobs:
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
+
+  # The allocation budgets of the hot paths. The jobs above run with the race
+  # detector or with coverage, under which the budgets skip.
+  budgets:
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: go
+        uses: ./.github/actions/setup-go
+        with:
+          key: budgets
+      - run: make budgets
+      # Only main saves its caches, which pull requests then start from.
+      - if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+
+  # The benchmarks on the fake driver, on the pull request and on main in turn,
+  # with benchstat's table in the run summary. Not required: the time a runner
+  # takes moves, and some features cost something. Read it before merging.
+  benchmarks:
+    needs: vet
+    if: ${{ !cancelled() && needs.vet.result == 'success' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    steps:
+      # The merge of the pull request into main, and main, its first parent.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-go
+        with:
+          key: budgets
+      - run: make bench-compare BASE=HEAD^1
 
   # The other dialects run the database tests in two shards side by side: the
   # matrix, which is the slowest package, and the rest. Not required, so a flaky
