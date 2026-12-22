@@ -1425,7 +1425,7 @@ func TestLoadAllMatchesLoad(t *testing.T) {
 		w := wantEntries[i]
 
 		if e.Entity != w.Entity || e.seq != w.seq || e.State != Unchanged || !e.keyed ||
-			e.id != w.id {
+			e.key != w.key {
 			t.Fatalf("entry %d = %+v, want %+v", i, e, w)
 		}
 
@@ -1433,7 +1433,7 @@ func TestLoadAllMatchesLoad(t *testing.T) {
 			t.Fatalf("entry %d has no clean snapshot of its own", i)
 		}
 
-		if all.Get(e.Entity) != e || all.Find(m, e.id.value()) != e {
+		if all.Get(e.Entity) != e || all.Find(m, e.key.value()) != e {
 			t.Fatalf("entry %d is not found by address and by key", i)
 		}
 	}

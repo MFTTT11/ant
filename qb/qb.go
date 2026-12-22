@@ -199,6 +199,34 @@ type Compare struct {
 	Escape rune
 }
 
+// CompareValue compares left with a bound value. The node and the value share one
+// allocation, so it is held as a *Compare, which means what a Compare does.
+func CompareValue(left Expr, op Op, v any) *Compare {
+	held := &struct {
+		compare Compare
+		value   Param
+	}{value: Param{Value: v}}
+
+	held.compare = Compare{Left: left, Op: op, Right: &held.value}
+
+	return &held.compare
+}
+
+// CompareOf returns the comparison c is, whether it is held as a Compare or as a
+// *Compare.
+func CompareOf(c Cond) (Compare, bool) {
+	switch c := c.(type) {
+	case Compare:
+		return c, true
+	case *Compare:
+		if c != nil {
+			return *c, true
+		}
+	}
+
+	return Compare{}, false
+}
+
 // In tests membership in a list, or in a subquery if Sub is set.
 type In struct {
 	Left   Expr
@@ -383,6 +411,8 @@ func (q requalify) cond(c Cond) Cond {
 	expr := q.expr
 
 	switch c := c.(type) {
+	case *Compare:
+		return q.cond(*c)
 	case Compare:
 		return Compare{
 			Left:    expr(c.Left),

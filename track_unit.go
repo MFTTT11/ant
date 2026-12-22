@@ -933,7 +933,7 @@ func (u *unit) scope(n *node, r *meta.Relation) {
 	}
 
 	for _, cond := range r.Scope {
-		compare, ok := cond.(qb.Compare)
+		compare, ok := qb.CompareOf(cond)
 		if !ok || compare.Op != qb.OpEq || ownerSide(r, cond) {
 			continue
 		}
@@ -2185,23 +2185,67 @@ func (u *unit) createMany(ctx context.Context, to exec.Executor, batch []*node) 
 	return nil
 }
 
-// keyCondition finds the node's row by the key it was loaded with.
-func (n *node) keyCondition() ([]qb.Cond, error) {
-	if len(n.model.Keys) == 0 {
-		return nil, noKey(n.model)
+// rowMatch says which row a write is for: the one with these keys, whose checked
+// columns still hold what the entity loaded.
+type rowMatch struct {
+	model  *meta.Model
+	checks []*meta.Field
+	// values are the keys, and then what each check compares with, nil for NULL.
+	values []any
+}
+
+// keyMatch finds the node's row by the key it was loaded with.
+func (n *node) keyMatch() (rowMatch, error) {
+	keys := n.model.Keys
+	if len(keys) == 0 {
+		return rowMatch{}, noKey(n.model)
 	}
 
-	if n.entry != nil && n.entry.HasOriginal() {
-		out := make([]qb.Cond, len(n.model.Keys))
+	loaded := n.entry != nil && n.entry.HasOriginal()
+	m := rowMatch{model: n.model, values: make([]any, len(keys), len(keys)+len(n.model.Tokens()))}
 
-		for i, f := range n.model.Keys {
-			out[i] = keyEquals(n.model, f, n.entry.OriginalValue(f).Interface())[0]
+	for i, f := range keys {
+		if loaded {
+			m.values[i] = n.entry.OriginalValue(f).Interface()
+		} else {
+			m.values[i] = f.Value(n.entity).Interface()
 		}
-
-		return out, nil
 	}
 
-	return keyConditions(n.model, n.entity), nil
+	return m, nil
+}
+
+// byKey is the match with no checks.
+func (m rowMatch) byKey() rowMatch {
+	return rowMatch{model: m.model, values: m.values[:len(m.model.Keys)]}
+}
+
+// where returns the conditions of the match, with the model's own filters if
+// filtered is set.
+func (m rowMatch) where(filtered bool) []qb.Cond {
+	return matchConds(m.model, m.checks, m.values, filtered)
+}
+
+func matchConds(model *meta.Model, checks []*meta.Field, values []any, filtered bool) []qb.Cond {
+	out := make([]qb.Cond, 0, len(values)+len(model.Filters))
+
+	for i, f := range model.Keys {
+		out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, values[i]))
+	}
+
+	for i, f := range checks {
+		if v := values[len(model.Keys)+i]; v == nil {
+			out = append(out, qb.IsNull{Left: model.ColumnOf(f)})
+		} else {
+			out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, v))
+		}
+	}
+
+	if filtered {
+		out = append(out, writeFilters(model)...)
+	}
+
+	return out
 }
 
 // keyConditions matches the primary key of the model value at entity.
@@ -2422,12 +2466,12 @@ func (u *unit) updateMany(ctx context.Context, to exec.Executor, batch []*node) 
 // missing returns the error of the first row of batch that an update did not find.
 func (u *unit) missing(ctx context.Context, to exec.Executor, batch []*node) error {
 	for _, n := range batch {
-		where, err := n.keyCondition()
+		match, err := n.keyMatch()
 		if err != nil {
 			return err
 		}
 
-		found, err := u.matchesOne(ctx, to, n.model, append(where, writeFilters(n.model)...))
+		found, err := u.matchesOne(ctx, to, n.model, match.where(true))
 		if err != nil {
 			return err
 		}
@@ -2466,7 +2510,7 @@ func (u *unit) stampUpdate(n *node) {
 }
 
 func (u *unit) update(ctx context.Context, to exec.Executor, n *node) error {
-	where, err := n.keyCondition()
+	match, err := n.keyMatch()
 	if err != nil {
 		return err
 	}
@@ -2477,35 +2521,29 @@ func (u *unit) update(ctx context.Context, to exec.Executor, n *node) error {
 
 	u.stampUpdate(n)
 
-	byKey := slices.Clip(where)
-	where = append(where, u.tokenConditions(n)...)
-	where = append(where, writeFilters(n.model)...)
+	// The checks read the version before it is moved on.
+	u.check(n, &match)
 	u.bumpVersion(n)
 
-	stmt := &qb.Update{Table: n.model.Table, Where: where}
+	w := rowWrite{match: match, set: n.changed, values: make([]any, len(n.changed))}
 
-	for _, f := range n.changed {
-		stmt.Set = append(
-			stmt.Set,
-			qb.Assignment{Column: f.Column, Value: fieldParam(f, f.Value(n.entity).Interface())},
-		)
+	for i, f := range n.changed {
+		w.values[i] = fieldParam(f, f.Value(n.entity).Interface()).Value
 	}
 
 	// An untracked copy with no version does not know the stored one, so the
 	// database moves it on, and holders of a loaded copy still see a conflict.
-	if v := n.model.Version; v != nil && n.entry == nil && !slices.Contains(n.changed, v) {
-		stmt.Set = append(stmt.Set, qb.Assignment{
-			Column: v.Column,
-			Value:  qb.Binary{Left: qb.Column{Name: v.Column}, Op: "+", Right: qb.Param{Value: 1}},
-		})
+	v := n.model.Version
+	w.bump = v != nil && n.entry == nil && !slices.Contains(n.changed, v)
+
+	if err := u.writeRow(ctx, to, n, &w); err != nil {
+		return err
 	}
 
 	if back := filledOnWrite(n); len(back) > 0 {
-		if err := u.writeBack(ctx, to, n, stmt, byKey, back); err != nil {
+		if err := u.readBack(ctx, to, n, match.byKey().where(false), back); err != nil {
 			return err
 		}
-	} else if err := u.writeOne(ctx, to, n, stmt); err != nil {
-		return err
 	}
 
 	u.wroteVersion(n)
@@ -2532,25 +2570,20 @@ func filledOnWrite(n *node) []*meta.Field {
 	return out
 }
 
-// writeBack runs an update and reads back what the database filled, as an insert
+// readBack reads back what the database filled in an update, as an insert
 // does, so that the entity and its snapshot hold what the row does. A column a
 // trigger keeps stayed at the loaded value, and as a token it failed the next
 // save with a conflict no one else caused (#156). The row is read by its key
 // after the write, in the same transaction, rather than returned by the UPDATE:
 // SQLite's RETURNING leaves out what triggers change, and SQL Server refuses
 // OUTPUT on a table with a trigger.
-func (u *unit) writeBack(
+func (u *unit) readBack(
 	ctx context.Context,
 	to exec.Executor,
 	n *node,
-	stmt *qb.Update,
 	byKey []qb.Cond,
 	back []*meta.Field,
 ) error {
-	if err := u.writeOne(ctx, to, n, stmt); err != nil {
-		return err
-	}
-
 	columns := make([]qb.Selected, len(back))
 
 	for i, f := range back {
@@ -2615,36 +2648,31 @@ func (n *node) untrackedVersion() (reflect.Value, bool) {
 	return v.Value(n.entity), true
 }
 
-// tokenConditions requires the row to still hold the values this entity loaded.
+// check adds to m that the row still holds the values this entity loaded.
 // The version is the one the application set in the entity, if it changed it,
 // and otherwise the one an earlier write of this unit gave the row, if any, as
 // when another instance of the row was saved first.
-func (u *unit) tokenConditions(n *node) []qb.Cond {
+func (u *unit) check(n *node, m *rowMatch) {
 	// An untracked copy is checked against the version it carries, as Upsert
 	// checks one.
 	if version, ok := n.untrackedVersion(); ok {
-		value := version.Interface()
-
 		if written, ok := u.versions[n.row()]; ok {
-			value = written.Interface()
+			version = written
 		}
 
-		return []qb.Cond{
-			qb.Compare{
-				Left:  n.model.ColumnOf(n.model.Version),
-				Op:    qb.OpEq,
-				Right: qb.Param{Value: value},
-			},
-		}
+		m.checks = []*meta.Field{n.model.Version}
+		m.values = append(m.values, version.Interface())
+
+		return
 	}
 
 	if n.entry == nil || !n.entry.HasOriginal() {
-		return nil
+		return
 	}
 
-	var out []qb.Cond
+	m.checks = n.model.Tokens()
 
-	for _, f := range n.model.Tokens() {
+	for _, f := range m.checks {
 		original := n.entry.OriginalValue(f)
 		value := original.Interface()
 
@@ -2660,16 +2688,11 @@ func (u *unit) tokenConditions(n *node) []qb.Cond {
 		}
 
 		if isNull(value) {
-			out = append(out, qb.IsNull{Left: n.model.ColumnOf(f)})
-		} else {
-			out = append(
-				out,
-				qb.Compare{Left: n.model.ColumnOf(f), Op: qb.OpEq, Right: qb.Param{Value: value}},
-			)
+			value = nil
 		}
-	}
 
-	return out
+		m.values = append(m.values, value)
+	}
 }
 
 // bumpVersion moves the version field on, restoring it if the unit fails. It
@@ -2723,7 +2746,7 @@ func (u *unit) wroteVersion(n *node) {
 }
 
 func (u *unit) delete(ctx context.Context, to exec.Executor, n *node) error {
-	where, err := n.keyCondition()
+	match, err := n.keyMatch()
 	if err != nil {
 		return err
 	}
@@ -2732,32 +2755,43 @@ func (u *unit) delete(ctx context.Context, to exec.Executor, n *node) error {
 		return fmt.Errorf("%w: %s", ErrReadOnly, n.model.Type.Name())
 	}
 
-	where = append(where, u.tokenConditions(n)...)
-	where = append(where, writeFilters(n.model)...)
+	u.check(n, &match)
+
+	w := rowWrite{match: match}
 
 	if soft := n.model.SoftDelete; soft != nil {
 		now := u.s.settings.timestamp()
-		deleted := meta.DeletedAt{Null: sql.Null[time.Time]{V: now, Valid: true}}
 
 		// A soft delete is an update: it moves the version on, so a stale copy
 		// cannot save into the deleted row.
-		return u.writeOne(ctx, to, n, &qb.Update{
-			Table: n.model.Table,
-			Where: where,
-			Set: stamps(
-				n.model,
-				[]qb.Assignment{{Column: soft.Column, Value: qb.Param{Value: deleted}}},
-				now,
-			),
-		})
+		w.set = []*meta.Field{soft}
+		w.values = []any{meta.DeletedAt{Null: sql.Null[time.Time]{V: now, Valid: true}}}
+		w.bump = n.model.Version != nil
+
+		if updated := n.model.Updated; updated != nil && updated != soft {
+			w.set = append(w.set, updated)
+			w.values = append(w.values, timeValue(updated, now).Interface())
+		}
 	}
 
-	return u.writeOne(ctx, to, n, &qb.Delete{Table: n.model.Table, Where: where})
+	return u.writeRow(ctx, to, n, &w)
 }
 
-// writeOne runs a statement that must affect exactly one row.
-func (u *unit) writeOne(ctx context.Context, to exec.Executor, n *node, stmt qb.Statement) error {
-	affected, err := u.s.runOn(ctx, to, stmt)
+// writeRow runs a write that must affect exactly one row.
+func (u *unit) writeRow(ctx context.Context, to exec.Executor, n *node, w *rowWrite) error {
+	text, args, err := u.writeSQL(ctx, w)
+	if err != nil {
+		return err
+	}
+
+	u.s.wrote()
+
+	result, err := to.ExecContext(u.s.withTable(ctx, n.model.Table), text, args...)
+	if err != nil {
+		return err
+	}
+
+	affected, err := result.RowsAffected()
 	if err != nil {
 		return err
 	}
@@ -2769,8 +2803,8 @@ func (u *unit) writeOne(ctx context.Context, to exec.Executor, n *node, stmt qb.
 		// version or token included, so a stale copy stays a conflict. Only an
 		// UPDATE can match a row and change nothing; a DELETE that matched
 		// nothing means the row is gone.
-		if update, ok := stmt.(*qb.Update); ok && u.s.countsChangedRows() {
-			found, err := u.matchesOne(ctx, to, n.model, update.Where)
+		if w.updates() && u.s.countsChangedRows() {
+			found, err := u.matchesOne(ctx, to, n.model, w.match.where(true))
 			if err != nil {
 				return err
 			}

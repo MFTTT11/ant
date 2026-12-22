@@ -96,6 +96,7 @@ type sharedState struct {
 	// SQL depends on the dialect, which a context's sessions share.
 	selects plans[selectShape]
 	inserts plans[insertShape]
+	writes  plans[writeShape]
 }
 
 // claimed is the context.Context key for an operation's claim on one tracker.

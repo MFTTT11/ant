@@ -139,7 +139,7 @@ func sameTrackers(t *testing.T, got, want *Tracker) {
 		w := b[i]
 
 		if e.Model != w.Model || e.Entity != w.Entity || e.State != w.State || e.seq != w.seq ||
-			e.id != w.id || e.keyed != w.keyed || e.element != w.element || e.gone != w.gone {
+			e.key != w.key || e.keyed != w.keyed || e.element != w.element || e.gone != w.gone {
 			t.Fatalf("entry %d = %+v, want %+v", i, e, w)
 		}
 
@@ -174,7 +174,7 @@ func sameTrackers(t *testing.T, got, want *Tracker) {
 		}
 
 		if e.keyed {
-			x, y := got.Find(e.Model, e.id.value()), want.Find(e.Model, e.id.value())
+			x, y := got.Find(e.Model, e.key.value()), want.Find(e.Model, e.key.value())
 			if (x == nil) != (y == nil) || x != nil && x.Entity != y.Entity {
 				t.Fatalf("entry %d: another instance is the first of its row", i)
 			}

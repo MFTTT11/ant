@@ -28,6 +28,8 @@ import (
 const (
 	shapeConds  = 6
 	shapeOrders = 3
+	// shapeSets is the most columns an UPDATE shape sets.
+	shapeSets = 8
 	// shapeValues is the most values a select shape binds: two for each
 	// condition, and the row count and the offset.
 	shapeValues = 2*shapeConds + 2
@@ -92,6 +94,20 @@ type selectShape struct {
 type insertShape struct {
 	model  *meta.Model
 	filled uint64
+}
+
+// writeShape is what the SQL of a save's UPDATE or DELETE of one row depends on:
+// the columns it sets, in order, and none for a DELETE, and what it checks.
+type writeShape struct {
+	model *meta.Model
+	set   [shapeSets]*meta.Field
+	bump  bool
+	// checks is how many columns are checked, which tells apart those of an entity
+	// loaded, all the model's tokens, and of one that was not, the version or
+	// nothing, along with version. nulls are those of them checked to be NULL.
+	checks  int
+	version bool
+	nulls   uint64
 }
 
 // plan is the SQL of a shape, and for each value it binds, the index of that
@@ -232,19 +248,9 @@ func rootColumn(e qb.Expr, table *qb.TableRef) (string, bool) {
 func condShapeOf(c qb.Cond, table *qb.TableRef, values *boundValues) (condShape, bool) {
 	switch c := c.(type) {
 	case qb.Compare:
-		column, ok := rootColumn(c.Left, table)
-		p, isParam := qb.ParamOf(c.Right)
-
-		if !ok || !isParam || !values.add(p.Value) {
-			return condShape{}, false
-		}
-
-		return condShape{
-			column: column,
-			op:     c.Op,
-			kind:   compareCond,
-			escape: c.Escape,
-		}, true
+		return compareShape(c, table, values)
+	case *qb.Compare:
+		return compareShape(*c, table, values)
 	case qb.IsNull:
 		column, ok := rootColumn(c.Left, table)
 		if !ok {
@@ -273,6 +279,23 @@ func condShapeOf(c qb.Cond, table *qb.TableRef, values *boundValues) (condShape,
 	return condShape{}, false
 }
 
+// compareShape is condShapeOf of a comparison of a column with a value.
+func compareShape(c qb.Compare, table *qb.TableRef, values *boundValues) (condShape, bool) {
+	column, ok := rootColumn(c.Left, table)
+	p, isParam := qb.ParamOf(c.Right)
+
+	if !ok || !isParam || !values.add(p.Value) {
+		return condShape{}, false
+	}
+
+	return condShape{
+		column: column,
+		op:     c.Op,
+		kind:   compareCond,
+		escape: c.Escape,
+	}, true
+}
+
 // orNullShape is condShapeOf of Ne on a column that can hold NULL: a
 // comparison with a value, OR the same column IS NULL.
 func orNullShape(c qb.Or, table *qb.TableRef, values *boundValues) (condShape, bool) {
@@ -280,7 +303,7 @@ func orNullShape(c qb.Or, table *qb.TableRef, values *boundValues) (condShape, b
 		return condShape{}, false
 	}
 
-	compare, isCompare := c.Children[0].(qb.Compare)
+	compare, isCompare := qb.CompareOf(c.Children[0])
 	null, isNull := c.Children[1].(qb.IsNull)
 
 	if !isCompare || !isNull || null.Negate {
@@ -292,7 +315,7 @@ func orNullShape(c qb.Or, table *qb.TableRef, values *boundValues) (condShape, b
 		return condShape{}, false
 	}
 
-	shape, ok := condShapeOf(compare, table, values)
+	shape, ok := compareShape(compare, table, values)
 	if !ok || shape.column != column {
 		return condShape{}, false
 	}
@@ -313,6 +336,8 @@ func withSlots(c qb.Cond, next *int) qb.Cond {
 	}
 
 	switch c := c.(type) {
+	case *qb.Compare:
+		return withSlots(*c, next)
 	case qb.Compare:
 		c.Right = slot()
 
@@ -601,4 +626,123 @@ func oneRowInsert(
 	}
 
 	return stmt
+}
+
+// rowWrite is the UPDATE of one row, or its DELETE if it sets nothing.
+type rowWrite struct {
+	match  rowMatch
+	set    []*meta.Field
+	values []any // of set
+	// bump has the database move the version on, for a copy that does not know it.
+	bump bool
+}
+
+func (w *rowWrite) updates() bool { return len(w.set) > 0 || w.bump }
+
+// statement returns the write with values bound: those of set, the 1 a bump adds,
+// and those of the match.
+func (w *rowWrite) statement(values []any) qb.Statement {
+	model := w.match.model
+	sets := len(w.set)
+
+	if w.bump {
+		sets++
+	}
+
+	where := matchConds(model, w.match.checks, values[sets:], true)
+
+	if sets == 0 {
+		return &qb.Delete{Table: model.Table, Where: where}
+	}
+
+	params := make([]qb.Param, sets)
+	stmt := &qb.Update{Table: model.Table, Set: make([]qb.Assignment, sets), Where: where}
+
+	for i := range params {
+		params[i].Value = values[i]
+	}
+
+	for i, f := range w.set {
+		stmt.Set[i] = qb.Assignment{Column: f.Column, Value: &params[i]}
+	}
+
+	if w.bump {
+		version := model.Version.Column
+		stmt.Set[sets-1] = qb.Assignment{
+			Column: version,
+			Value: qb.Binary{
+				Left:  qb.Column{Name: version},
+				Op:    "+",
+				Right: &params[sets-1],
+			},
+		}
+	}
+
+	return stmt
+}
+
+// shape returns w's shape, or false if the cache does not take it.
+func (w *rowWrite) shape() (writeShape, bool) {
+	model, checks := w.match.model, w.match.checks
+
+	if len(w.set) > shapeSets || len(checks) > 64 ||
+		slices.ContainsFunc(model.Filters, func(f meta.Filter) bool {
+			return f.Name != meta.SoftDeleteFilter && !f.Static
+		}) {
+		return writeShape{}, false
+	}
+
+	shape := writeShape{
+		model:   model,
+		bump:    w.bump,
+		checks:  len(checks),
+		version: len(checks) == 1 && checks[0] == model.Version,
+	}
+	copy(shape.set[:], w.set)
+
+	for i, v := range w.match.values[len(model.Keys):] {
+		if v == nil {
+			shape.nulls |= 1 << i
+		}
+	}
+
+	return shape, true
+}
+
+// writeSQL returns the SQL and values of a write of one row, from the plan of its
+// shape if the cache takes it.
+func (u *unit) writeSQL(ctx context.Context, w *rowWrite) (string, []any, error) {
+	values := make([]any, 0, len(w.set)+1+len(w.match.values))
+	values = append(values, w.values...)
+
+	if w.bump {
+		values = append(values, 1)
+	}
+
+	values = append(values, w.match.values...)
+
+	if shape, ok := w.shape(); ok {
+		cache := &u.s.shared.writes
+
+		p := cache.get(shape)
+		if p == nil {
+			marked := make([]any, len(values))
+			checks := len(values) - len(w.match.checks)
+
+			for i := range marked {
+				// A NULL that is checked for is in the SQL, not bound.
+				if i < checks || values[i] != nil {
+					marked[i] = shapeSlot(i)
+				}
+			}
+
+			p = cache.put(shape, learn(u.s.dialect, w.statement(marked), -1, -1))
+		}
+
+		if p.usable() {
+			return p.text, p.args(u.s.dialect, values), nil
+		}
+	}
+
+	return u.s.dialect.Render(qb.Contextual{Context: ctx, Statement: w.statement(values)})
 }

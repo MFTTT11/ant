@@ -150,7 +150,7 @@ func plural(n int, one, many string) string {
 }
 
 func keyEquals(model *meta.Model, key *meta.Field, v any) []qb.Cond {
-	return []qb.Cond{qb.Compare{Left: model.ColumnOf(key), Op: qb.OpEq, Right: qb.Param{Value: v}}}
+	return []qb.Cond{qb.CompareValue(model.ColumnOf(key), qb.OpEq, v)}
 }
 
 // Insert writes entities and the new entities related to them, parents first,

@@ -2136,42 +2136,50 @@ func (r *renderer) escape(c rune) {
 	r.write(" ESCAPE '" + string(c) + "'")
 }
 
+// compare takes its node as a value, so that neither form it is held in is put in
+// an interface again.
+func (r *renderer) compare(c qb.Compare) {
+	// LIKE reads a JSON column as text, and its pattern is no document.
+	_, column := c.Left.(qb.Column)
+	like := c.Op == qb.OpLike || c.Op == qb.OpILike
+
+	if bind := r.jsonOperand(c.Left); bind != nil && !(column && like) {
+		c.Right = bind(c.Right)
+	}
+
+	if c.Op == qb.OpILike && r.s.NoILike {
+		r.write("LOWER(")
+		r.expr(c.Left)
+		r.write(") LIKE LOWER(")
+		r.expr(c.Right)
+		r.write(")")
+		r.escape(c.Escape)
+
+		return
+	}
+
+	r.expr(c.Left)
+	r.write(operators[c.Op])
+	// A decimal bound beside a plain column compares through the column's
+	// affinity; beside an expression it needs the cast (#384).
+	_, leftIsColumn := c.Left.(qb.Column)
+	if r.s.CastNumeric && c.Decimal && !leftIsColumn {
+		r.write("CAST(")
+		r.expr(c.Right)
+		r.write(" AS NUMERIC)")
+	} else {
+		r.expr(c.Right)
+	}
+
+	r.escape(c.Escape)
+}
+
 func (r *renderer) cond(c qb.Cond) {
 	switch c := c.(type) {
 	case qb.Compare:
-		// LIKE reads a JSON column as text, and its pattern is no document.
-		_, column := c.Left.(qb.Column)
-		like := c.Op == qb.OpLike || c.Op == qb.OpILike
-
-		if bind := r.jsonOperand(c.Left); bind != nil && !(column && like) {
-			c.Right = bind(c.Right)
-		}
-
-		if c.Op == qb.OpILike && r.s.NoILike {
-			r.write("LOWER(")
-			r.expr(c.Left)
-			r.write(") LIKE LOWER(")
-			r.expr(c.Right)
-			r.write(")")
-			r.escape(c.Escape)
-
-			return
-		}
-
-		r.expr(c.Left)
-		r.write(operators[c.Op])
-		// A decimal bound beside a plain column compares through the column's
-		// affinity; beside an expression it needs the cast (#384).
-		_, leftIsColumn := c.Left.(qb.Column)
-		if r.s.CastNumeric && c.Decimal && !leftIsColumn {
-			r.write("CAST(")
-			r.expr(c.Right)
-			r.write(" AS NUMERIC)")
-		} else {
-			r.expr(c.Right)
-		}
-
-		r.escape(c.Escape)
+		r.compare(c)
+	case *qb.Compare:
+		r.compare(*c)
 	case qb.In:
 		if bind := r.jsonOperand(c.Left); bind != nil && c.Sub == nil {
 			values := make([]qb.Expr, len(c.Values))

@@ -98,16 +98,10 @@ func (e Expr[V]) parts() (qb.Expr, []*meta.Model, error) { return e.node, e.refs
 func (e Expr[V]) canBeNull() bool { return e.nullable }
 
 func (e Expr[V]) compare(op qb.Op, v V) Cond {
-	return Cond{
-		node: qb.Compare{
-			Left:    e.node,
-			Op:      op,
-			Right:   hidden(v, readsSensitive(e.node, e.refs)),
-			Decimal: isDecimal(reflect.TypeFor[V]()),
-		},
-		refs: e.refs,
-		err:  e.err,
-	}
+	node := qb.CompareValue(e.node, op, hidden(v, readsSensitive(e.node, e.refs)).Value)
+	node.Decimal = isDecimal(reflect.TypeFor[V]())
+
+	return Cond{node: node, refs: e.refs, err: e.err}
 }
 
 // Eq matches rows where the expression equals v. A v stored as NULL, such as a
@@ -136,7 +130,7 @@ func (e Expr[V]) Ne(v V) Cond {
 // ant.Ne are.
 func (e Expr[V]) equality(v V, ne bool) Cond {
 	eq := e.compare(qb.OpEq, v)
-	held := eq.node.(qb.Compare)
+	held := eq.node.(*qb.Compare)
 	unequal := qb.Compare{
 		Left:    e.node,
 		Op:      qb.OpNe,

@@ -940,6 +940,8 @@ qb: func (Secret) LogValue() slog.Value
 qb: func (Secret) String() string
 qb: func (s Secret) Value() (driver.Value, error)
 qb: func Aliased(c Cond, table *TableRef, alias string) Cond
+qb: func CompareOf(c Cond) (Compare, bool)
+qb: func CompareValue(left Expr, op Op, v any) *Compare
 qb: func MatchesAll(c Cond) bool
 qb: func ParamOf(e Expr) (Param, bool)
 qb: type And

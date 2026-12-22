@@ -112,6 +112,8 @@ func reads(node any, secret func(qb.Column) bool) bool {
 		}
 	case qb.Compare:
 		return some(n.Left, n.Right)
+	case *qb.Compare:
+		return some(n.Left, n.Right)
 	case qb.In:
 		return some(n.Left)
 	case qb.Between:

@@ -40,7 +40,7 @@ type Entry struct {
 	// has been marked. Changed tells whether the fields differ.
 	State    State
 	snapshot unsafe.Pointer
-	id       identity
+	key      rowKey
 	keyed    bool
 	gone     bool // let go of, as by Detach, until tracked again
 	listed   bool // in the tracker's order
@@ -176,7 +176,7 @@ func (e *Entry) Holds(entity unsafe.Pointer) bool {
 
 	id, ok := keyOf(e.Model, entity)
 
-	return ok && id == e.id
+	return ok && id == e.id()
 }
 
 // HasOriginal reports whether the entry holds the values its row was loaded or
@@ -492,27 +492,35 @@ func (h *history) settle() {
 // keyOf, so two identities of one row are equal.
 type identity struct {
 	model *meta.Model
-	n     int64
-	key   any
+	rowKey
 }
+
+// rowKey is the key of an identity. An entry holds it alone, next to its model.
+type rowKey struct {
+	n   int64
+	key any
+}
+
+// id returns the identity of the row the entry is keyed by, if it is.
+func (e *Entry) id() identity { return identity{model: e.Model, rowKey: e.key} }
 
 // identityOf returns the identity of the row of m with key, in the form
 // meta.KeyValue gives it.
 func identityOf(m *meta.Model, key any) identity {
 	if n, ok := key.(int64); ok {
-		return identity{model: m, n: n}
+		return identity{model: m, rowKey: rowKey{n: n}}
 	}
 
-	return identity{model: m, key: key}
+	return identity{model: m, rowKey: rowKey{key: key}}
 }
 
 // value returns the key as meta.KeyValue gives it.
-func (id identity) value() any {
-	if id.key == nil {
-		return id.n
+func (k rowKey) value() any {
+	if k.key == nil {
+		return k.n
 	}
 
-	return id.key
+	return k.key
 }
 
 // firsts holds, for each model, the first tracked instance of each row, by key.
@@ -752,7 +760,7 @@ func New() *Tracker {
 
 func keyOf(m *meta.Model, entity unsafe.Pointer) (identity, bool) {
 	if n, ok, fast := m.IntKey(entity); fast {
-		return identity{model: m, n: n}, ok
+		return identity{model: m, rowKey: rowKey{n: n}}, ok
 	}
 
 	v, ok := m.KeyOf(entity)
@@ -798,7 +806,7 @@ func (t *Tracker) start(
 	// An entity's memory can later hold another row, as when a slice shifts, so
 	// the key is kept in the entry.
 	if keyed {
-		e.id, e.keyed = id, true
+		e.key, e.keyed = id.rowKey, true
 
 		if known == nil {
 			known = t.first.of(m, true)
@@ -850,7 +858,7 @@ func (t *Tracker) compact() {
 // later hold another row, as when a slice shifts, so the key is kept here.
 func (t *Tracker) identify(e *Entry) {
 	if id, ok := keyOf(e.Model, e.Entity); ok {
-		e.id, e.keyed = id, true
+		e.key, e.keyed = id.rowKey, true
 
 		t.first.claim(id, e)
 	}
@@ -1009,9 +1017,9 @@ func (t *Tracker) revert(e *Entry, revert func(entity unsafe.Pointer)) {
 	defer t.mu.Unlock()
 
 	if e.keyed && !e.Holds(e.Entity) {
-		t.first.release(e.id, e)
+		t.first.release(e.id(), e)
 
-		e.id, e.keyed = identity{}, false
+		e.key, e.keyed = rowKey{}, false
 	}
 }
 
@@ -1196,7 +1204,7 @@ func (t *Tracker) ForgetRow(m *meta.Model, key any) Change {
 	var gone []*Entry
 
 	for _, e := range t.entries {
-		if e.keyed && e.id == id {
+		if e.keyed && e.id() == id {
 			gone = append(gone, e)
 		}
 	}
@@ -1222,7 +1230,7 @@ func (t *Tracker) Deleted(e *Entry) Change {
 		return Change{undo: func() { t.Restore(e) }}
 	}
 
-	return t.undoDeletion(e.id, []*Entry{e})
+	return t.undoDeletion(e.id(), []*Entry{e})
 }
 
 // undoDeletion records a deletion of row id, whose entries gone the tracker
@@ -1374,7 +1382,7 @@ func (t *Tracker) forget(e *Entry) {
 	}
 
 	if e.keyed {
-		t.first.release(e.id, e)
+		t.first.release(e.id(), e)
 	}
 
 	// The order is not searched for one entry. It is cleaned once it holds
@@ -1411,7 +1419,7 @@ func (t *Tracker) restore(e *Entry) {
 	e.gone = false
 
 	if e.keyed {
-		t.first.claim(e.id, e)
+		t.first.claim(e.id(), e)
 	}
 }
 

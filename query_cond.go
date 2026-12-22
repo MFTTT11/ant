@@ -86,6 +86,8 @@ func hideParams(c qb.Cond) qb.Cond {
 	}
 
 	switch c := c.(type) {
+	case *qb.Compare:
+		return hideParams(*c)
 	case qb.Compare:
 		c.Right = hide(c.Right)
 
@@ -150,7 +152,7 @@ func compare[V any](field *V, op qb.Op, v any) Cond {
 	}
 
 	return Cond{
-		node: qb.Compare{Left: model.ColumnOf(f), Op: op, Right: qb.Param{Value: v}},
+		node: qb.CompareValue(model.ColumnOf(f), op, v),
 		refs: model.Self(),
 	}
 }
@@ -301,15 +303,18 @@ func equality[V any](field *V, v V, ne bool) Cond {
 	}
 
 	column := model.ColumnOf(f)
-	eq := qb.Compare{Left: column, Op: qb.OpEq, Right: qb.Param{Value: value}}
-	unequal := qb.Compare{Left: column, Op: qb.OpNe, Right: eq.Right}
 
 	switch {
 	case !canBeNull(f) && ne:
-		return Cond{node: unequal, refs: model.Self()}
+		return Cond{node: qb.CompareValue(column, qb.OpNe, value), refs: model.Self()}
 	case !canBeNull(f):
-		return Cond{node: eq, refs: model.Self()}
-	case ne:
+		return Cond{node: qb.CompareValue(column, qb.OpEq, value), refs: model.Self()}
+	}
+
+	eq := qb.CompareValue(column, qb.OpEq, value)
+	unequal := qb.Compare{Left: column, Op: qb.OpNe, Right: eq.Right}
+
+	if ne {
 		return Cond{
 			node:     orNull(unequal, column),
 			refs:     model.Self(),
@@ -420,9 +425,8 @@ func literalLike(text string) string {
 // written.
 func literal[V any](field *V, op qb.Op, prefix, text, suffix string) Cond {
 	c := compare(field, op, prefix+literalLike(text)+suffix)
-	if compared, ok := c.node.(qb.Compare); ok {
-		compared.Escape = likeEscape
-		c.node = compared
+	if compared, ok := c.node.(*qb.Compare); ok {
+		compared.Escape = likeEscape // the node was made here, so no one else holds it
 	}
 
 	return c

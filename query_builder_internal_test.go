@@ -79,7 +79,7 @@ func TestBuilderSharesOnlyWhatItDoesNotChange(t *testing.T) {
 	}
 
 	for q, want := range map[*Query[sharedChild]]int64{one: 10, two: 20} {
-		if got := q.where[3].(qb.Compare).Right.(qb.Param).Value; got != want {
+		if got := q.where[3].(*qb.Compare).Right.(*qb.Param).Value; got != want {
 			t.Errorf("a query made from the same base holds %v, want %d", got, want)
 		}
 	}

@@ -3,6 +3,7 @@ package transactions
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -188,11 +189,13 @@ func TestStickyWrites(t *testing.T) {
 type delayedWrite struct {
 	counter
 	delay time.Duration
+	last  time.Time // when the last statement's delay was over
 }
 
 func (d *delayedWrite) After(_ context.Context, stmt *ant.Statement, _ ant.Outcome) {
 	if !stmt.Replica {
 		time.Sleep(d.delay)
+		d.last = time.Now()
 	}
 }
 
@@ -214,7 +217,7 @@ func TestStickyWritesCoverRawAndCommits(t *testing.T) {
 			ant.WithStickyWrites(window),
 		)
 
-		check := func(t *testing.T, session *AppDB, want int) {
+		replicaReads := func(t *testing.T, session *AppDB) int {
 			t.Helper()
 			seen.take()
 
@@ -222,19 +225,48 @@ func TestStickyWritesCoverRawAndCommits(t *testing.T) {
 			require.NoError(t, err)
 
 			_, replicas := seen.take()
-			require.Equal(t, want, replicas)
+
+			return replicas
+		}
+
+		// sticks requires a read right after write to go to the primary. write
+		// returns its session and a time before the window it opened. A read that
+		// a busy machine finished only after the window says nothing, so that is
+		// tried again.
+		sticks := func(t *testing.T, write func(attempt string) (*AppDB, time.Time)) *AppDB {
+			t.Helper()
+
+			for i := range 20 {
+				session, before := write(strconv.Itoa(i))
+
+				if replicaReads(t, session) == 0 {
+					return session
+				}
+
+				require.Greater(t, time.Since(before), window, "a replica was read in the window")
+			}
+
+			t.Fatal("no read finished inside the window")
+
+			return nil
 		}
 
 		t.Run("raw statements with and without rows", func(t *testing.T) {
-			session := ant.Session(db)
-			_, err := ant.Raw[int](session, "SELECT 1").All(ctx)
-			require.NoError(t, err)
-			check(t, session, 0)
+			sticks(t, func(string) (*AppDB, time.Time) {
+				session, before := ant.Session(db), time.Now()
+				_, err := ant.Raw[int](session, "SELECT 1").All(ctx)
+				require.NoError(t, err)
 
-			session = ant.Session(db)
-			_, err = ant.Raw[int](session, "UPDATE users SET age = 5").Exec(ctx)
-			require.NoError(t, err)
-			check(t, session, 0)
+				return session, before
+			})
+
+			sticks(t, func(string) (*AppDB, time.Time) {
+				session, before := ant.Session(db), time.Now()
+				_, err := ant.Raw[int](session, "UPDATE users SET age = 5").Exec(ctx)
+				require.NoError(t, err)
+
+				return session, before
+			})
 		})
 
 		t.Run("raw update returning rows", func(t *testing.T) {
@@ -247,52 +279,75 @@ func TestStickyWritesCoverRawAndCommits(t *testing.T) {
 				query = "UPDATE users SET age = 6 OUTPUT INSERTED.age"
 			}
 
-			session := ant.Session(db)
-			ages, err := ant.Raw[int](session, query).All(ctx)
-			require.NoError(t, err)
-			require.Contains(t, ages, 6)
-			check(t, session, 0)
+			sticks(t, func(string) (*AppDB, time.Time) {
+				session, before := ant.Session(db), time.Now()
+				ages, err := ant.Raw[int](session, query).All(ctx)
+				require.NoError(t, err)
+				require.Contains(t, ages, 6)
+
+				return session, before
+			})
 		})
 
 		t.Run("commit starts a fresh window", func(t *testing.T) {
-			session := ant.Session(db)
-			require.NoError(t, session.Tx(ctx, func(tx *AppDB) error {
-				if err := tx.Users.Insert(ctx, user("ann")); err != nil {
-					return err
-				}
+			session := sticks(t, func(attempt string) (*AppDB, time.Time) {
+				var before time.Time
 
-				time.Sleep(2 * window)
+				session := ant.Session(db)
+				require.NoError(t, session.Tx(ctx, func(tx *AppDB) error {
+					if err := tx.Users.Insert(ctx, user("ann"+attempt)); err != nil {
+						return err
+					}
 
-				return nil
-			}))
+					time.Sleep(2 * window)
 
-			check(t, session, 0)
+					before = time.Now()
+
+					return nil
+				}))
+
+				return session, before
+			})
+
 			time.Sleep(2 * window)
-			check(t, session, 1)
+			require.Equal(t, 1, replicaReads(t, session))
 		})
 
 		t.Run("truncate", func(t *testing.T) {
-			session := ant.Session(db)
-			require.NoError(t, session.Posts.Truncate(ctx))
-			check(t, session, 0)
+			sticks(t, func(string) (*AppDB, time.Time) {
+				session, before := ant.Session(db), time.Now()
+				require.NoError(t, session.Posts.Truncate(ctx))
+
+				return session, before
+			})
 		})
 
 		t.Run("automatic commit after a slow save", func(t *testing.T) {
-			session := ant.Session(db, ant.WithInterceptor(&delayedWrite{delay: 2 * window}))
-			require.NoError(t, ant.Add(ctx, session, user("carl")))
-			require.NoError(t, ant.Add(ctx, session, user("dina")))
-			require.NoError(t, session.SaveChanges(ctx))
-			check(t, session, 0)
+			sticks(t, func(attempt string) (*AppDB, time.Time) {
+				slow := &delayedWrite{delay: 2 * window}
+				session := ant.Session(db, ant.WithInterceptor(slow))
+				require.NoError(t, ant.Add(ctx, session, user("carl"+attempt)))
+				require.NoError(t, ant.Add(ctx, session, user("dina"+attempt)))
+				require.NoError(t, session.SaveChanges(ctx))
+
+				return session, slow.last
+			})
 		})
 
 		t.Run("manual commit", func(t *testing.T) {
-			session := ant.Session(db)
-			tx, err := ant.Begin(ctx, session)
-			require.NoError(t, err)
-			require.NoError(t, tx.Users.Insert(ctx, user("bob")))
-			time.Sleep(2 * window)
-			require.NoError(t, tx.Commit())
-			check(t, session, 0)
+			sticks(t, func(attempt string) (*AppDB, time.Time) {
+				session := ant.Session(db)
+				tx, err := ant.Begin(ctx, session)
+				require.NoError(t, err)
+				require.NoError(t, tx.Users.Insert(ctx, user("bob"+attempt)))
+				time.Sleep(2 * window)
+
+				before := time.Now()
+
+				require.NoError(t, tx.Commit())
+
+				return session, before
+			})
 		})
 
 		t.Run("read only transaction", func(t *testing.T) {
@@ -303,7 +358,7 @@ func TestStickyWritesCoverRawAndCommits(t *testing.T) {
 				return err
 			}))
 
-			check(t, session, 1)
+			require.Equal(t, 1, replicaReads(t, session))
 		})
 	})
 }

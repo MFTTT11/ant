@@ -243,7 +243,7 @@ func (t *Tracker) replay(b *batch) {
 		var id identity
 
 		if n, _, fast := key.IntKeyAt(layout.At(snapshot, key)); fast {
-			id = identity{model: b.model, n: n}
+			id = identity{model: b.model, rowKey: rowKey{n: n}}
 		} else {
 			value, _ := key.KeyAt(layout.At(snapshot, key))
 			id = identityOf(b.model, value)
@@ -266,7 +266,7 @@ func (t *Tracker) replay(b *batch) {
 			members := make(map[any]*Entry, n)
 
 			for _, e := range entries[:n] {
-				members[e.id.value()] = e
+				members[e.key.value()] = e
 			}
 
 			entries = entries[n:]

@@ -177,7 +177,7 @@ func scoped[R any](sub *Query[R], r *meta.Relation) *Query[R] {
 
 // ownerSide reports whether a scope condition is on the relation's owner.
 func ownerSide(r *meta.Relation, c qb.Cond) bool {
-	compare, ok := c.(qb.Compare)
+	compare, ok := qb.CompareOf(c)
 	if !ok {
 		return false
 	}

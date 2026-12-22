@@ -156,7 +156,7 @@ func TestRowAllocationBudgets(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"save with one changed", 0.01, 55, func(size int) {
+		{"save with one changed", 0.01, 47, func(size int) {
 			first, err := saved[size].Users.Find(ctx, int64(fakeFirstID))
 			if err != nil {
 				t.Fatal(err)
@@ -264,17 +264,32 @@ func TestQueryAllocationBudgets(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"first of a filtered and ordered query", 33, func() {
+		{"first of a filtered and ordered query", 31, func() {
 			if _, err := db.Users.Where(ant.Eq(&Users.Age, 30), ant.Like(&Users.Name, "user%")).
 				OrderBy(&Users.Name).
 				First(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"first, tracked, in a new session", 46, func() {
+		{"first, tracked, in a new session", 45, func() {
 			if _, err := ant.Session(tracked).
 				Users.Where(ant.Eq(&Users.Age, 30)).
 				First(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The save's UPDATE is kept by shape, as the read is.
+		{"load, change and save one", 83, func() {
+			session := ant.Session(tracked)
+
+			u, err := session.Users.Find(ctx, int64(500))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			u.Age++
+
+			if err := session.SaveChanges(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}},
