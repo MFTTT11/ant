@@ -169,11 +169,19 @@ func Run[DB any](ctx context.Context, d dialect.Dialect, args []string, config .
 	switch command {
 	case "up":
 		if len(positional) > 0 {
-			return fmt.Errorf("up takes no arguments; use --to %s to stop at a version", positional[0])
+			return fmt.Errorf(
+				"up takes no arguments; use --to %s to stop at a version",
+				positional[0],
+			)
 		}
-	case "check", "snapshot", "schema-dump", "script", "status", "drift", "repair", "reset", "db-show":
+	case "check", "snapshot", "schema-dump", "script",
+		"status", "drift", "repair", "reset", "db-show":
 		if len(positional) > 0 {
-			return fmt.Errorf("%s takes no arguments, and got: %s", command, strings.Join(positional, " "))
+			return fmt.Errorf(
+				"%s takes no arguments, and got: %s",
+				command,
+				strings.Join(positional, " "),
+			)
 		}
 	}
 
