@@ -113,6 +113,7 @@ func (Value[V]) GoString() string { return "[encrypted]" }
 func (Value[V]) Format(s fmt.State, verb rune) {
 	if verb == 'q' {
 		fmt.Fprintf(s, "%q", "[encrypted]")
+
 		return
 	}
 
