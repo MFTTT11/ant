@@ -103,3 +103,30 @@ func TestUnsupportedDialect(t *testing.T) {
 func TestHelp(t *testing.T) {
 	require.ErrorIs(t, migrate.Run[firstDB](t.Context(), postgres.Dialect, nil), flag.ErrHelp)
 }
+
+func TestRejectsUnexpectedPositionalArgs(t *testing.T) {
+	store := new(memory)
+	config := migrate.Config{Source: store, Out: new(bytes.Buffer)}
+	ctx := t.Context()
+
+	err := migrate.Run[firstDB](ctx, postgres.Dialect, []string{"up", "0001"}, config)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "--to")
+
+	for _, args := range [][]string{
+		{"status", "now"},
+		{"drift", "billing"},
+		{"repair", "0002"},
+		{"check", "0001"},
+		{"snapshot", "now"},
+		{"schema-dump", "extra"},
+		{"script", "extra"},
+		{"reset", "extra"},
+		{"db-show", "extra"},
+	} {
+		err := migrate.Run[firstDB](ctx, postgres.Dialect, args, config)
+		require.Error(t, err, "expected error for %v", args)
+		require.ErrorContains(t, err, "takes no arguments", "command %v", args)
+	}
+}
+
