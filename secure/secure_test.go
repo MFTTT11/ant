@@ -79,14 +79,25 @@ func TestTamperedValueFails(t *testing.T) {
 
 func TestValueDoesNotLeak(t *testing.T) {
 	v := New("secret")
+	p := struct{ SSN Value[string] }{SSN: v}
 
-	text, err := json.Marshal(struct{ SSN Value[string] }{v})
+	text, err := json.Marshal(p)
 	if err != nil || strings.Contains(string(text), "secret") {
 		t.Fatalf("JSON: %s, %v", text, err)
 	}
 
-	if strings.Contains(fmt.Sprint(v), "secret") {
-		t.Fatal("printing showed the value")
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d"} {
+		if out := fmt.Sprintf(verb, v); strings.Contains(out, "secret") {
+			t.Fatalf("%s on Value leaked: %s", verb, out)
+		}
+
+		if out := fmt.Sprintf(verb, p); strings.Contains(out, "secret") {
+			t.Fatalf("%s on struct leaked: %s", verb, out)
+		}
+	}
+
+	if got := fmt.Sprintf("%#v", v); got != "[encrypted]" {
+		t.Fatalf("%%#v on Value = %q, want [encrypted]", got)
 	}
 }
 

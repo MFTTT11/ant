@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync/atomic"
 
@@ -104,6 +105,19 @@ func (Value[V]) ColumnType(dialect string) string {
 
 // String hides the value, so that a log line or a %v cannot leak it.
 func (Value[V]) String() string { return "[encrypted]" }
+
+// GoString hides the value from %#v and callers of fmt.GoStringer.
+func (Value[V]) GoString() string { return "[encrypted]" }
+
+// Format hides the value for every fmt verb, including %#v and %d.
+func (Value[V]) Format(s fmt.State, verb rune) {
+	if verb == 'q' {
+		fmt.Fprintf(s, "%q", "[encrypted]")
+		return
+	}
+
+	_, _ = io.WriteString(s, "[encrypted]")
+}
 
 // hiddenJSON is what MarshalJSON writes in place of the value.
 const hiddenJSON = `"[encrypted]"`
