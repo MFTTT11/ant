@@ -129,4 +129,3 @@ func TestRejectsUnexpectedPositionalArgs(t *testing.T) {
 		require.ErrorContains(t, err, "takes no arguments", "command %v", args)
 	}
 }
-
