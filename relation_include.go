@@ -319,6 +319,18 @@ func (g *parentKeys) of(field *meta.Field, row unsafe.Pointer) []int32 {
 // boundKeys returns keys as the values of an IN. They are bound from one block,
 // by pointer, which puts each in its qb.Expr with no allocation.
 func boundKeys(keys []any) []qb.Expr {
+	// One key, as the parent of a Find has, fits in one allocation.
+	if len(keys) == 1 {
+		one := &struct {
+			values [1]qb.Expr
+			param  qb.Param
+		}{param: qb.Param{Value: keys[0]}}
+
+		one.values[0] = &one.param
+
+		return one.values[:]
+	}
+
 	values := make([]qb.Expr, len(keys))
 	params := make([]qb.Param, len(keys))
 

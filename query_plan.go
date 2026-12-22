@@ -97,11 +97,12 @@ type insertShape struct {
 }
 
 // writeShape is what the SQL of a save's UPDATE or DELETE of one row depends on:
-// the columns it sets, in order, and none for a DELETE, and what it checks.
+// whether it is a DELETE, the columns it sets, in order, and what it checks.
 type writeShape struct {
-	model *meta.Model
-	set   [shapeSets]*meta.Field
-	bump  bool
+	model  *meta.Model
+	remove bool
+	set    [shapeSets]*meta.Field
+	bump   bool
 	// checks is how many columns are checked, which tells apart those of an entity
 	// loaded, all the model's tokens, and of one that was not, the version or
 	// nothing, along with version. nulls are those of them checked to be NULL.
@@ -628,16 +629,16 @@ func oneRowInsert(
 	return stmt
 }
 
-// rowWrite is the UPDATE of one row, or its DELETE if it sets nothing.
+// rowWrite is the UPDATE of one row, or its DELETE if remove is set. An UPDATE that
+// sets nothing is a mistake, and never taken for a DELETE.
 type rowWrite struct {
 	match  rowMatch
+	remove bool
 	set    []*meta.Field
 	values []any // of set
 	// bump has the database move the version on, for a copy that does not know it.
 	bump bool
 }
-
-func (w *rowWrite) updates() bool { return len(w.set) > 0 || w.bump }
 
 // statement returns the write with values bound: those of set, the 1 a bump adds,
 // and those of the match.
@@ -651,7 +652,7 @@ func (w *rowWrite) statement(values []any) qb.Statement {
 
 	where := matchConds(model, w.match.checks, values[sets:], true)
 
-	if sets == 0 {
+	if w.remove {
 		return &qb.Delete{Table: model.Table, Where: where}
 	}
 
@@ -694,6 +695,7 @@ func (w *rowWrite) shape() (writeShape, bool) {
 
 	shape := writeShape{
 		model:   model,
+		remove:  w.remove,
 		bump:    w.bump,
 		checks:  len(checks),
 		version: len(checks) == 1 && checks[0] == model.Version,
