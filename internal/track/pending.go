@@ -3,6 +3,7 @@ package track
 import (
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -27,15 +28,18 @@ type batch struct {
 	// seq is the tracker's count before the first row, so the row at i is seq+i+1.
 	seq uint64
 	n   int
-	// runs says where the rows of a query are, and lists where those of a
-	// relation are: the slice of each parent, as it was loaded.
-	runs, lists []run
-	rows        unsafe.Pointer   // the packed copies
-	zones       []*time.Location // of each of the layout's Times
+	// entities are the rows of a query, each held by a pointer of its own: two
+	// that lie next to each other in memory may still be two allocations, and an
+	// address worked out from the first keeps only the first alive. lists are the
+	// rows of a relation: the slice of each parent, as it was loaded.
+	entities []unsafe.Pointer
+	lists    []run
+	rows     unsafe.Pointer   // the packed copies
+	zones    []*time.Location // of each of the layout's Times
 	// relation is what the rows of lists were loaded into, and parents whose.
 	relation *meta.Relation
 	parents  *batch
-	// included are the relations loaded into the rows of runs.
+	// included are the relations loaded into the rows of entities.
 	included []*batch
 }
 
@@ -54,15 +58,15 @@ var PostponeMin = 8
 // each calls f with the place and the address of each row until it returns false,
 // and reports whether it got to the end.
 func (b *batch) each(f func(i int, entity unsafe.Pointer) bool) bool {
-	places := b.runs
-
-	if b.relation != nil {
-		places = b.lists
+	for i, entity := range b.entities {
+		if !f(i, entity) {
+			return false
+		}
 	}
 
 	size, i := b.model.Type.Size(), 0
 
-	for _, r := range places {
+	for _, r := range b.lists {
 		for j := range r.n {
 			if !f(i, unsafe.Add(r.base, uintptr(j)*size)) {
 				return false
@@ -77,29 +81,14 @@ func (b *batch) each(f func(i int, entity unsafe.Pointer) bool) bool {
 
 // postpone keeps the rows of a query as a batch, and reports whether it did. It
 // does if no row can be tracked already, or be there twice, which would put
-// another instance in its place, and if the rows lie together in memory.
+// another instance in its place.
 func (t *Tracker) postpone(m *meta.Model, entities []unsafe.Pointer) bool {
 	if len(entities) < PostponeMin || len(m.Keys) != 1 || t.OnTrack != nil || t.knows(m) {
 		return false
 	}
 
-	b := &batch{model: m, n: len(entities)}
-	size := m.Type.Size()
-
-	for i, p := range entities {
-		if i > 0 && p == unsafe.Add(entities[i-1], size) {
-			b.runs[len(b.runs)-1].n++
-
-			continue
-		}
-
-		// Rows read one by one are as well off with entries.
-		if len(b.runs) > 8+i/4 {
-			return false
-		}
-
-		b.runs = append(b.runs, run{base: p, n: 1})
-	}
+	// The caller's slice goes to the application, which may change it.
+	b := &batch{model: m, n: len(entities), entities: slices.Clone(entities)}
 
 	if !distinctKeys(m, entities) || !b.pack() {
 		return false
@@ -131,14 +120,14 @@ func (t *Tracker) keep(b *batch) {
 
 // LoadRelated tracks the elements of a one-to-many relation r that was just
 // loaded into parents, and records them as what each parent loaded, if it can put
-// that off, and reports whether it did. slices are the parents' slices, in the
+// that off, and reports whether it did. lists are the parents' slices, in the
 // same order. It can if the parents' own entries are put off, and no relation
 // was loaded into them twice.
 func (t *Tracker) LoadRelated(
 	r *meta.Relation,
 	target *meta.Model,
 	parents []unsafe.Pointer,
-	slices []Slice,
+	lists []Slice,
 ) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -148,7 +137,7 @@ func (t *Tracker) LoadRelated(
 	}
 
 	of := t.batchOf(parents)
-	if of == nil || len(slices) != of.n {
+	if of == nil || len(lists) != of.n {
 		return false
 	}
 
@@ -162,10 +151,10 @@ func (t *Tracker) LoadRelated(
 		model:    target,
 		relation: r,
 		parents:  of,
-		lists:    slices,
+		lists:    lists,
 	}
 
-	for _, l := range slices {
+	for _, l := range lists {
 		b.n += l.n
 	}
 

@@ -4,11 +4,13 @@ import (
 	"math"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 	"unsafe"
+	"weak"
 
 	"github.com/skudra-go/ant/internal/meta"
 )
@@ -511,7 +513,7 @@ func TestWhatIsNotPostponed(t *testing.T) {
 
 				return out
 			},
-			false,
+			true,
 		},
 		"a time too early": {
 			func() []unsafe.Pointer {
@@ -555,6 +557,44 @@ func TestWhatIsNotPostponed(t *testing.T) {
 			sameTrackers(t, tr, now)
 		})
 	}
+}
+
+// snug fills the memory allocated for it, so that two of them allocated apart can
+// lie next to each other as the elements of a slice do.
+type snug struct{ ID, A, B, C, D, E, F, G int64 }
+
+// The tracker keeps every row it holds alive, also one it has made no entry for.
+func TestPostponedRowsStayAlive(t *testing.T) {
+	const n = 1000
+
+	tr := New()
+	held := make([]weak.Pointer[snug], n)
+
+	func() {
+		rows := make([]unsafe.Pointer, n)
+
+		for i := range rows {
+			row := &snug{ID: int64(i) + 1}
+			rows[i], held[i] = unsafe.Pointer(row), weak.Make(row)
+		}
+
+		tr.LoadAll(meta.Of[snug](), rows)
+	}()
+
+	if len(tr.pending) != 1 {
+		t.Fatal("the load was not put off")
+	}
+
+	runtime.GC()
+	runtime.GC()
+
+	for i := range held {
+		if held[i].Value() == nil {
+			t.Fatalf("row %d was collected", i)
+		}
+	}
+
+	runtime.KeepAlive(tr)
 }
 
 func TestPackedTimes(t *testing.T) {
