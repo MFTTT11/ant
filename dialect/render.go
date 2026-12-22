@@ -1772,7 +1772,12 @@ func (r *renderer) conflict(s *qb.Insert) {
 
 	if r.err == nil && r.s.Lacks(OnConflict) {
 		if !r.s.Lacks(Merge) {
-			r.err = fmt.Errorf("%w: %s on %s; use ant.Merge", errs.ErrUnsupported, OnConflict, r.d.Name())
+			r.err = fmt.Errorf(
+				"%w: %s on %s; use ant.Merge",
+				errs.ErrUnsupported,
+				OnConflict,
+				r.d.Name(),
+			)
 		} else {
 			r.need(OnConflict)
 		}
