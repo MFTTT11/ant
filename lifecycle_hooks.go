@@ -283,8 +283,10 @@ type Change struct {
 	Changed []string // field names, for an update
 }
 
-// SaveInterceptor is an Interceptor that also sees each SaveChanges before it
-// writes, for auditing. An error cancels the save.
+// SaveInterceptor is an Interceptor that also sees each SaveChanges, Insert,
+// InsertOnly, and FirstOrCreate (when it inserts) before it writes, for auditing.
+// An error cancels the save. Upsert, DeleteByID, bulk writes, and raw SQL bypass
+// it; use Interceptor to see those statements.
 type SaveInterceptor interface {
 	SavingChanges(ctx context.Context, changes []Change) error
 }
@@ -373,8 +375,10 @@ type observer struct {
 }
 
 // Observer receives entities after their change is committed, so it never sees a
-// write that rolled back. It runs once per SaveChanges or Insert entity, after the
-// outermost transaction ends, and cannot affect the write.
+// write that rolled back. It runs once per entity written through SaveChanges,
+// Insert, InsertOnly, or FirstOrCreate (when it inserts), after the outermost
+// transaction ends, and cannot affect the write. Upsert, DeleteByID, bulk writes,
+// and raw SQL do not notify observers.
 type Observer[T any] struct {
 	Inserted func(ctx context.Context, entity *T)
 	Updated  func(ctx context.Context, entity *T)

@@ -417,6 +417,10 @@ wrote, err := db.Users.Upsert(ctx, alice, ant.OnConflict(&Users.Email))
   the relations, not the rest. Decoded into a tracked entity loaded with its posts,
   `"Posts": []` deletes them at `SaveChanges`.
 - Bulk `Update` and `Delete` run no hooks and don't change tracked structs.
+- `ant.SaveInterceptor` and `ant.Observer` run for `SaveChanges`, `Insert`,
+  `InsertOnly` and `FirstOrCreate` (when it inserts). `Upsert`, `DeleteByID`, bulk
+  writes and raw SQL bypass them (though `Upsert` still runs `Validate`,
+  `BeforeInsert` and `AfterInsert`).
 - Every write checks the model's rules (`b.Validate`) first and sends nothing if one
   fails. `Update` checks the values given with `ant.Set`, but has no entity for the
   `Validate` method. `UpdateMany` checks the columns it names and then runs `Validate`

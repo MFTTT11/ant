@@ -262,7 +262,8 @@ func (t *Table[T]) FindKey(ctx context.Context, parts ...any) (*T, error) {
 }
 
 // DeleteByID removes the entity with the given primary key, and stops tracking
-// it, or returns ErrNotFound.
+// it, or returns ErrNotFound. Like bulk Delete, it runs no model hooks and does
+// not invoke SaveInterceptor or Observer callbacks.
 func (t *Table[T]) DeleteByID[K comparable](ctx context.Context, key K) error {
 	model, field, err := t.keyed()
 	if err != nil {
