@@ -17,7 +17,7 @@ tests: [query_plan_internal_test.go, tests/benchmarks/allocs_test.go, tests/benc
 
 ## Decision
 
-**Writes by shape.** The SQL of a save's write of one row depends on the columns it sets, in order, on what it checks (the tokens, or the version of an untracked copy), on which of those it compares with NULL, and on whether the database moves the version on. That is `writeShape`. An UPDATE of more than eight columns, or a model with a filter that reads the context or binds a value, is rendered each time. A batch (decision 265) is always rendered, since its SQL depends on how many rows it has.
+**Writes by shape.** The SQL of a save's write of one row depends on whether it is a DELETE, the columns it sets, in order, on what it checks (the tokens, or the version of an untracked copy), on which of those it compares with NULL, and on whether the database moves the version on. That is `writeShape`. An UPDATE of more than eight columns, or a model with a filter that reads the context or binds a value, is rendered each time. A batch (decision 265) is always rendered, since its SQL depends on how many rows it has.
 
 **Comparisons.** `qb.CompareValue` puts a comparison and its bound value in one allocation and returns a `*qb.Compare`. A `*qb.Compare` means what a `qb.Compare` does wherever a condition is taken, and `qb.CompareOf` reads either, as `qb.ParamOf` does for values. Code outside ant that looks inside conditions with `c.(qb.Compare)` should call it instead.
 

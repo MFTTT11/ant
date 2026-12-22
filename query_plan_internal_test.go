@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -480,6 +481,7 @@ func TestShapeCacheWritesAsTheUsualWay(t *testing.T) {
 							values: values,
 							bump:   bump,
 						}
+						w.remove = len(set) == 0 && !bump
 
 						text, args, err := u.writeSQL(context.Background(), w)
 						if err != nil {
@@ -531,6 +533,21 @@ func TestShapeCacheWritesAsTheUsualWay(t *testing.T) {
 	}
 }
 
+// An UPDATE that sets nothing is one the database refuses, never a DELETE.
+func TestWriteOfNothingIsNoDelete(t *testing.T) {
+	for _, d := range shapeDialects {
+		u := newUnit(shapeContext(t, d).state)
+		w := &rowWrite{match: rowMatch{model: meta.Of[checkedRow](), values: []any{int64(1)}}}
+
+		for range 2 {
+			text, _, err := u.writeSQL(context.Background(), w)
+			if err == nil && !strings.HasPrefix(text, "UPDATE ") {
+				t.Errorf("%s: rendered %q", d.Name(), text)
+			}
+		}
+	}
+}
+
 // A filter that reads the context is built for each write.
 func TestShapeCacheLeavesWritesOfAContextFilter(t *testing.T) {
 	db := shapeContext(t, sqlite.Dialect)
@@ -538,7 +555,10 @@ func TestShapeCacheLeavesWritesOfAContextFilter(t *testing.T) {
 	u := newUnit(db.state)
 
 	for _, tenant := range []string{"a", "b"} {
-		w := &rowWrite{match: rowMatch{model: model, values: []any{int64(1)}}}
+		w := &rowWrite{
+			match:  rowMatch{model: model, values: []any{int64(1)}},
+			remove: true,
+		}
 
 		_, args, err := u.writeSQL(context.WithValue(context.Background(), tenantKey{}, tenant), w)
 		if err != nil {

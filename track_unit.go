@@ -2757,7 +2757,7 @@ func (u *unit) delete(ctx context.Context, to exec.Executor, n *node) error {
 
 	u.check(n, &match)
 
-	w := rowWrite{match: match}
+	w := rowWrite{match: match, remove: n.model.SoftDelete == nil}
 
 	if soft := n.model.SoftDelete; soft != nil {
 		now := u.s.settings.timestamp()
@@ -2803,7 +2803,7 @@ func (u *unit) writeRow(ctx context.Context, to exec.Executor, n *node, w *rowWr
 		// version or token included, so a stale copy stays a conflict. Only an
 		// UPDATE can match a row and change nothing; a DELETE that matched
 		// nothing means the row is gone.
-		if w.updates() && u.s.countsChangedRows() {
+		if !w.remove && u.s.countsChangedRows() {
 			found, err := u.matchesOne(ctx, to, n.model, w.match.where(true))
 			if err != nil {
 				return err
