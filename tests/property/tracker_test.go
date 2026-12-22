@@ -364,6 +364,7 @@ type walker struct {
 	labels  []Label
 	stored  world
 	wanted  world
+	outside world // what was stored when the transaction began
 	made    int
 	failure error
 	taken   map[string]bool // notes taken out of a slice, whose memory is gone
@@ -536,8 +537,9 @@ func (w *walker) note(s step, o *Owner, i int) {
 		}
 
 		// The rollback of a transaction can forget the new owner, and with it an
-		// edit, unless memory the note was in before still holds it.
-		if row, saved := w.stored.notes[note.Code]; w.db != w.session && saved &&
+		// edit, unless memory the note was in before still holds it. An edit the
+		// transaction saved is one again then.
+		if row, saved := w.outside.notes[note.Code]; w.db != w.session && saved &&
 			row.text != note.Text {
 			return
 		}
@@ -612,6 +614,8 @@ func (w *walker) transact(s step) error {
 	if s.Op == retry {
 		options = append(options, ant.Attempts(2))
 	}
+
+	w.outside = stored
 
 	err := session.Tx(
 		w.ctx,
