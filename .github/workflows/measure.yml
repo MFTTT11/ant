@@ -27,7 +27,7 @@ jobs:
           (cd ../old/tools/compare && cp $GITHUB_WORKSPACE/tools/compare/compare_test.go . && go test -c -o /tmp/old.bin .)
           cd tools/compare
           for i in $(seq 1 10); do
-            /tmp/new.bin -test.run '^$' -test.bench . -test.benchmem >> /tmp/new.txt
+            /tmp/new.bin -test.run '^$' -test.bench . -test.benchmem -test.timeout 30m >> /tmp/new.txt
             /tmp/old.bin -test.run '^$' -test.bench '/ant' -test.benchmem >> /tmp/old.txt
           done
           echo "=== NEW"; cat /tmp/new.txt; echo "=== OLD"; cat /tmp/old.txt
