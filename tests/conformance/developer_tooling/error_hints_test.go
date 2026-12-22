@@ -347,4 +347,3 @@ func TestBulkWriteAndUpsertErrorsNameTheFix(t *testing.T) {
 		},
 	})
 }
-
