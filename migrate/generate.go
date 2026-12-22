@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -514,7 +515,12 @@ func (t *tool) adopt(ctx context.Context, file, name string) error {
 		return err
 	}
 
-	body, roles := withoutRoles(t.d, withoutMetaCommands(string(data)))
+	dump, err := readDump(file, data)
+	if err != nil {
+		return err
+	}
+
+	body, roles := withoutRoles(t.d, withoutMetaCommands(dump))
 	body, drops := withoutDrops(t.d, body)
 	text := fmt.Sprintf(
 		"-- The schema as it was when this project adopted ant, from %s.\n\n%s",
@@ -574,6 +580,24 @@ func (t *tool) adopt(ctx context.Context, file, name string) error {
 	)
 
 	return nil
+}
+
+// readDump checks that a schema dump is UTF-8 and strips any leading UTF-8 BOM.
+// Redirection in Windows PowerShell 5.1 writes UTF-16, which databases reject
+// when the baseline runs (#642).
+func readDump(file string, data []byte) (string, error) {
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) ||
+		bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		return "", fmt.Errorf(
+			"%w: %s is UTF-16, not UTF-8. Re-save it as UTF-8, or dump with -f %s "+
+				"instead of redirecting with > in PowerShell",
+			ErrBadMigration,
+			file,
+			filepath.Base(file),
+		)
+	}
+
+	return strings.TrimPrefix(string(data), utf8BOM), nil
 }
 
 // withoutRoles removes the statements of a dump that name roles: ownership and
@@ -963,7 +987,7 @@ func (t *tool) squash(ctx context.Context, name string, keep bool) error {
 
 		for _, m := range c.versioned {
 			if m.run == nil {
-				fmt.Fprintf(&body, "-- From %s\n%s\n\n", m.ID(), strings.TrimSpace(m.SQL))
+				fmt.Fprintf(&body, "-- From %s\n%s\n\n", m.ID(), strings.TrimSpace(m.body()))
 			}
 		}
 	} else {

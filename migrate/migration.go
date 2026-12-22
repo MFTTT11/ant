@@ -64,6 +64,9 @@ func (m Migration) ID() string {
 	return m.Version + "_" + m.Name
 }
 
+// utf8BOM is the byte order mark some editors write at the start of a UTF-8 file.
+const utf8BOM = "\xef\xbb\xbf"
+
 // Checksum identifies the migration's contents, whatever the line endings, so a
 // checkout on Windows does not look like an edit. Go migrations have none.
 func (m Migration) Checksum() string {
@@ -74,6 +77,13 @@ func (m Migration) Checksum() string {
 	sum := sha256.Sum256([]byte(strings.ReplaceAll(m.SQL, "\r\n", "\n")))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// body returns the migration's SQL without a leading UTF-8 byte order mark.
+// Checksum still hashes SQL as read so a migration already applied on SQLite
+// keeps its checksum (#642).
+func (m Migration) body() string {
+	return strings.TrimPrefix(m.SQL, utf8BOM)
 }
 
 // key is the migration's identity in the history table.
@@ -87,7 +97,7 @@ func (m Migration) key() string {
 
 // readDirectives fills what the leading comments say.
 func (m *Migration) readDirectives() error {
-	for line := range strings.Lines(m.SQL) {
+	for line := range strings.Lines(m.body()) {
 		text := strings.TrimSpace(line)
 		if text == "" {
 			continue
@@ -143,10 +153,11 @@ func (m Migration) checkBody(d *schema.Dialect) error {
 		return nil
 	}
 
+	body := m.body()
 	leading := true
 	number := 0
 
-	for line := range strings.Lines(m.SQL) {
+	for line := range strings.Lines(body) {
 		number++
 
 		text := strings.TrimSpace(line)
@@ -182,7 +193,7 @@ func (m Migration) checkBody(d *schema.Dialect) error {
 		return nil
 	}
 
-	for _, statement := range d.Runner.Split(d, m.SQL) {
+	for _, statement := range d.Runner.Split(d, body) {
 		if word := endsTransaction(statement); word != "" {
 			return fmt.Errorf(
 				"%w: %s has a %s of its own. ant runs each migration in a transaction, "+

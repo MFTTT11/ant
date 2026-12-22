@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
@@ -30,6 +31,13 @@ func TestRawFile(t *testing.T) {
 			).All(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{"Alice", "Carol"}, fixture.Names(got))
+		})
+
+		t.Run("strips a UTF-8 byte order mark", func(t *testing.T) {
+			files := fstest.MapFS{"one.sql": {Data: []byte("\xef\xbb\xbfSELECT 1")}}
+			got, err := ant.RawFile[int](db, files, "one.sql").All(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []int{1}, got)
 		})
 
 		t.Run("a missing file is reported at the terminal call", func(t *testing.T) {

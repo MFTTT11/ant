@@ -534,7 +534,7 @@ func (e *engine) apply(ctx context.Context, conn *sql.Conn, m Migration) (err er
 	var statements []string
 
 	if m.run == nil {
-		statements = e.d.Runner.Split(e.d, m.SQL)
+		statements = e.d.Runner.Split(e.d, m.body())
 		if len(statements) == 0 {
 			return fmt.Errorf(
 				"%w: %s has no statements. Write them, or put SELECT 1; in it if there is nothing to run. "+
@@ -732,9 +732,10 @@ func (e *engine) applyPlain(
 // statements runs a file's statements one at a time on x, a connection or a
 // transaction, and names the one that fails.
 func (e *engine) statements(ctx context.Context, x execer, m Migration) error {
-	split := e.d.Runner.Split(e.d, m.SQL)
+	body := m.body()
+	split := e.d.Runner.Split(e.d, body)
 
-	lines, ok := splitWithLines(split, m.SQL)
+	lines, ok := splitWithLines(split, body)
 	if !ok {
 		for _, statement := range split {
 			if _, err := x.ExecContext(ctx, statement); err != nil {
@@ -978,19 +979,20 @@ func (e *engine) explain(m Migration, err error, what string) error {
 	where, more := "", ""
 
 	failed, isStatement := errors.AsType[*statementError](err)
+	body := m.body()
 
 	switch {
 	case failure.Offset > 0 && isStatement:
 		if line := failed.lineOf(failure.Offset); line > 0 {
-			where, more = lineText(m.SQL, line)
+			where, more = lineText(body, line)
 		}
 	case failure.Offset > 0:
-		if runes := []rune(m.SQL); failure.Offset <= len(runes) {
+		if runes := []rune(body); failure.Offset <= len(runes) {
 			line := strings.Count(string(runes[:failure.Offset-1]), "\n") + 1
-			where, more = lineText(m.SQL, line)
+			where, more = lineText(body, line)
 		}
 	case isStatement:
-		where, more = lineText(m.SQL, failed.line)
+		where, more = lineText(body, failed.line)
 	}
 
 	if failure.Detail != "" {

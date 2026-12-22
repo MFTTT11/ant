@@ -34,7 +34,7 @@ func (e *engine) unrecorded(
 		return nil
 	}
 
-	made := e.creates(entries[i].migration.SQL)
+	made := e.creates(entries[i].migration.body())
 	if len(made) == 0 {
 		return nil
 	}

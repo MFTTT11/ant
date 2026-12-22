@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"github.com/skudra-go/ant/internal/exec"
 	"github.com/skudra-go/ant/internal/meta"
 )
+
+// utf8BOM is the byte order mark some editors write at the start of a UTF-8 file.
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
 // RawQuery is a raw SQL statement. Its text reaches the database as written,
 // so pass values as arguments, never by building the text from them.
@@ -48,7 +52,7 @@ func RawFile[T any](h Handle, fsys fs.FS, name string, args ...any) *RawQuery[T]
 	}
 
 	text, err := fs.ReadFile(fsys, name)
-	r := Raw[T](h, string(text), args...)
+	r := Raw[T](h, string(bytes.TrimPrefix(text, utf8BOM)), args...)
 
 	if err != nil {
 		r.err = fmt.Errorf("ant: read raw query: %w", err)

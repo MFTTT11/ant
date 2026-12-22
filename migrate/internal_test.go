@@ -3,8 +3,12 @@ package migrate
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
@@ -317,4 +321,125 @@ func (m *memoryStore) SaveSnapshot(_ context.Context, data []byte) error {
 	m.snapshot = data
 
 	return nil
+}
+
+type recordingExecer struct {
+	queries []string
+}
+
+func (r *recordingExecer) ExecContext(
+	_ context.Context,
+	query string,
+	_ ...any,
+) (sql.Result, error) {
+	r.queries = append(r.queries, query)
+
+	return nil, nil
+}
+
+// A migration saved with a UTF-8 byte order mark runs without the mark while
+// keeping its checksum on the file as read (#642).
+func TestMigrationUTF8BOM(t *testing.T) {
+	d, err := schema.Of(postgres.Dialect)
+	require.NoError(t, err)
+
+	plain := "-- ant:no-transaction\nCREATE TABLE users (id int);\n"
+	files := fstest.MapFS{
+		"versions/0001_init.up.sql": {Data: []byte(utf8BOM + plain)},
+		"code/views.sql":            {Data: []byte(utf8BOM + "CREATE VIEW v AS SELECT 1;\n")},
+	}
+
+	listed, err := FS(files).List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+
+	var versioned, repeatable Migration
+
+	for _, m := range listed {
+		if m.Kind == Versioned {
+			versioned = m
+		} else {
+			repeatable = m
+		}
+	}
+
+	require.Equal(t, Migration{SQL: utf8BOM + plain}.Checksum(), versioned.Checksum())
+	require.NotEqual(t, Migration{SQL: plain}.Checksum(), versioned.Checksum())
+
+	require.NoError(t, versioned.readDirectives())
+	require.True(t, versioned.noTransaction)
+
+	var rec recordingExecer
+
+	eng := &engine{d: d}
+	require.NoError(t, eng.statements(t.Context(), &rec, versioned))
+	require.NoError(t, eng.statements(t.Context(), &rec, repeatable))
+	require.Len(t, rec.queries, 2)
+
+	for _, q := range rec.queries {
+		require.False(t, strings.HasPrefix(q, utf8BOM), "statement kept BOM: %q", q)
+	}
+
+	txMigration := Migration{
+		Version: "0002",
+		Name:    "tx",
+		SQL:     utf8BOM + "BEGIN;\nSELECT 1;\nCOMMIT;\n",
+	}
+	require.ErrorIs(t, txMigration.checkBody(d), ErrBadMigration)
+}
+
+// adopt strips a UTF-8 BOM from a schema dump and refuses UTF-16 dumps with a
+// clear message (#642).
+func TestAdoptDumpEncoding(t *testing.T) {
+	d, err := schema.Of(postgres.Dialect)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	utf8File := filepath.Join(dir, "schema.sql")
+	require.NoError(
+		t,
+		os.WriteFile(utf8File, []byte(utf8BOM+"CREATE TABLE users (id int);\n"), 0o644),
+	)
+
+	store := &memoryStore{}
+
+	var out bytes.Buffer
+
+	config := Config{Source: store, Out: &out}.resolve(d.Name)
+	tl := &tool{
+		d:      d,
+		config: config,
+		source: store,
+		models: func() (*schema.Schema, error) { return &schema.Schema{}, nil },
+	}
+
+	require.NoError(t, tl.adopt(t.Context(), utf8File, "baseline"))
+	require.Len(t, store.saved, 1)
+	require.NotContains(t, store.saved[0].SQL, utf8BOM)
+	require.Contains(t, store.saved[0].SQL, "CREATE TABLE users (id int);")
+
+	for name, data := range map[string][]byte{
+		"UTF-16 LE": {0xff, 0xfe, 'S', 0, 'E', 0, 'L', 0},
+		"UTF-16 BE": {0xfe, 0xff, 0, 'S', 0, 'E', 0, 'L'},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dumpFile := filepath.Join(dir, name+".sql")
+			require.NoError(t, os.WriteFile(dumpFile, data, 0o644))
+
+			fresh := &memoryStore{}
+			cfg := Config{Source: fresh, Out: new(bytes.Buffer)}.resolve(d.Name)
+			runner := &tool{
+				d:      d,
+				config: cfg,
+				source: fresh,
+				models: func() (*schema.Schema, error) { return &schema.Schema{}, nil },
+			}
+
+			err := runner.adopt(t.Context(), dumpFile, "baseline")
+			require.ErrorIs(t, err, ErrBadMigration)
+			require.ErrorContains(t, err, "UTF-16")
+			require.ErrorContains(t, err, "UTF-8")
+			require.Empty(t, fresh.saved)
+		})
+	}
 }

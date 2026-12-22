@@ -689,7 +689,7 @@ func script(
 				continue
 			}
 
-			fmt.Fprintf(&b, "-- %s\n%s\n\n", m.ID(), strings.TrimSpace(m.SQL))
+			fmt.Fprintf(&b, "-- %s\n%s\n\n", m.ID(), strings.TrimSpace(m.body()))
 		}
 
 		return b.String(), nil
@@ -754,7 +754,7 @@ func script(
 			d.Literal(true),
 		)
 
-		guarded, err := d.Runner.Guarded(d, condition, m.SQL, h.insertScript(m))
+		guarded, err := d.Runner.Guarded(d, condition, m.body(), h.insertScript(m))
 		if err != nil {
 			return "", err
 		}
@@ -782,7 +782,7 @@ func script(
 			d.Literal(m.key()),
 		)
 
-		guarded, err := d.Runner.Guarded(d, condition, m.SQL, clear, h.insertScript(m))
+		guarded, err := d.Runner.Guarded(d, condition, m.body(), clear, h.insertScript(m))
 		if err != nil {
 			return "", err
 		}
