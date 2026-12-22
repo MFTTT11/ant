@@ -1770,7 +1770,13 @@ func (r *renderer) insertSelect(s *qb.Insert) *qb.Select {
 func (r *renderer) conflict(s *qb.Insert) {
 	c := s.Conflict
 
-	r.need(OnConflict)
+	if r.err == nil && r.s.Lacks(OnConflict) {
+		if !r.s.Lacks(Merge) {
+			r.err = fmt.Errorf("%w: %s on %s; use ant.Merge", errs.ErrUnsupported, OnConflict, r.d.Name())
+		} else {
+			r.need(OnConflict)
+		}
+	}
 
 	if r.s.DuplicateKey {
 		r.duplicate(s)

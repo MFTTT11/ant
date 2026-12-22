@@ -1423,7 +1423,10 @@ func (b *builder) writable() error {
 	err := b.ready()
 
 	if !b.narrowed() && !b.allRows {
-		err = errors.Join(err, ErrNoCondition)
+		err = errors.Join(
+			err,
+			fmt.Errorf("%w: add Where, or call AllRows() to affect every row", ErrNoCondition),
+		)
 	}
 
 	return err

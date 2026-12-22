@@ -2,9 +2,9 @@ table / none read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors"
   args: []
 table / none update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 table / none delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 table / age=30 read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."age" = ?
   args: [30]
@@ -99,9 +99,9 @@ table / age not in () read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE 1 = 1
   args: []
 table / age not in () update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 table / age not in () delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 table / score null read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."score" IS NULL
   args: []
@@ -3058,9 +3058,9 @@ Except / none read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" EXCEPT SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."country" = ?) AS "mx_authors"
   args: ["lv"]
 Except / none update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Except / none delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Except / age=30 read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" EXCEPT SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."country" = ?) AS "mx_authors" WHERE "mx_authors"."age" = ?
   args: ["lv", 30]
@@ -3155,9 +3155,9 @@ Except / age not in () read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" EXCEPT SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."country" = ?) AS "mx_authors" WHERE 1 = 1
   args: ["lv"]
 Except / age not in () update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Except / age not in () delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Except / score null read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" EXCEPT SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" WHERE "mx_authors"."country" = ?) AS "mx_authors" WHERE "mx_authors"."score" IS NULL
   args: ["lv"]
@@ -4278,9 +4278,9 @@ Union of paged sides / none read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" LIMIT ?) AS "mx_authors" UNION SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" DESC LIMIT ?) AS "mx_authors") AS "mx_authors"
   args: [3, 2]
 Union of paged sides / none update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Union of paged sides / none delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Union of paged sides / age=30 read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" LIMIT ?) AS "mx_authors" UNION SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" DESC LIMIT ?) AS "mx_authors") AS "mx_authors" WHERE "mx_authors"."age" = ?
   args: [3, 2, 30]
@@ -4375,9 +4375,9 @@ Union of paged sides / age not in () read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" LIMIT ?) AS "mx_authors" UNION SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" DESC LIMIT ?) AS "mx_authors") AS "mx_authors" WHERE 1 = 1
   args: [3, 2]
 Union of paged sides / age not in () update
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Union of paged sides / age not in () delete
-  error: ant: bulk write has no condition
+  error: ant: bulk write has no condition: add Where, or call AllRows() to affect every row
 Union of paged sides / score null read
   SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM (SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" LIMIT ?) AS "mx_authors" UNION SELECT * FROM (SELECT "mx_authors"."id", "mx_authors"."name", "mx_authors"."age", "mx_authors"."score", "mx_authors"."active", "mx_authors"."country", "mx_authors"."marked", "mx_authors"."mentor_id" FROM "mx_authors" ORDER BY "mx_authors"."name" DESC LIMIT ?) AS "mx_authors") AS "mx_authors" WHERE "mx_authors"."score" IS NULL
   args: [3, 2]

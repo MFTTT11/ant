@@ -8,7 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/skudra-go/ant"
+	"github.com/skudra-go/ant/dialect"
+	"github.com/skudra-go/ant/dialect/sqlserver"
 	"github.com/skudra-go/ant/internal/testdb"
+	"github.com/skudra-go/ant/qb"
 	"github.com/skudra-go/ant/tests/conformance/fixture"
 )
 
@@ -293,3 +296,55 @@ func TestProbeErrorIsNamedOnce(t *testing.T) {
 	require.Equal(t, 1, strings.Count(err.Error(), "ant.Fields["), err.Error())
 	require.True(t, errors.Is(err, ant.ErrNotOpen), err.Error())
 }
+
+func TestBulkWriteAndUpsertErrorsNameTheFix(t *testing.T) {
+	var users ant.Table[fixture.User]
+
+	ctx := t.Context()
+
+	_, updateErr := users.Query().Update(ctx, ant.Set(&fixture.Users.Name, "x"))
+	_, deleteErr := users.Query().Delete(ctx)
+
+	_, _, upsertErr := dialect.Render(sqlserver.Dialect, &qb.Insert{
+		Table:   &qb.TableRef{Name: "plans"},
+		Columns: []string{"code"},
+		Rows:    [][]qb.Expr{{qb.Param{Value: "pro"}}},
+		Conflict: &qb.Conflict{
+			Columns: []string{"code"},
+		},
+	})
+
+	checkHints(t, []hint{
+		{
+			name: "Update without Where",
+			err:  updateErr,
+			want: ant.ErrNoCondition,
+			says: []string{
+				ant.ErrNoCondition.Error(),
+				"Where",
+				"AllRows()",
+			},
+		},
+		{
+			name: "Delete without Where",
+			err:  deleteErr,
+			want: ant.ErrNoCondition,
+			says: []string{
+				ant.ErrNoCondition.Error(),
+				"Where",
+				"AllRows()",
+			},
+		},
+		{
+			name: "Upsert ON CONFLICT on SQL Server",
+			err:  upsertErr,
+			want: ant.ErrUnsupported,
+			says: []string{
+				ant.ErrUnsupported.Error(),
+				"ON CONFLICT on sqlserver",
+				"ant.Merge",
+			},
+		},
+	})
+}
+
