@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -752,4 +753,161 @@ func TestLockLease(t *testing.T) {
 	live, err := d.Inspector.Inspect(ctx, d, db, nil)
 	require.NoError(t, err)
 	require.Nil(t, live.Table(schema.Ref{Name: lockTable}))
+}
+
+type codedError struct {
+	code int
+	msg  string
+}
+
+func (e codedError) Code() int     { return e.code }
+func (e codedError) Error() string { return e.msg }
+
+func TestIsBusy(t *testing.T) {
+	require.False(t, isBusy(nil))
+	require.True(t, isBusy(codedError{code: 5, msg: "busy"}))
+	require.True(t, isBusy(codedError{code: 261, msg: "busy recovery"}))
+	require.True(t, isBusy(codedError{code: 517, msg: "busy snapshot"}))
+	require.True(t, isBusy(codedError{code: 773, msg: "busy timeout"}))
+	require.True(t, isBusy(codedError{code: 6, msg: "locked"}))
+	require.True(t, isBusy(codedError{code: 262, msg: "locked sharedcache"}))
+	require.False(t, isBusy(codedError{code: 8, msg: "database is locked"}))
+	require.True(t, isBusy(errors.New("database is locked (5) (SQLITE_BUSY)")))
+	require.False(t, isBusy(errors.New("no such table: foo")))
+}
+
+// A second migrator waits until the first finishes its write transaction, even
+// when that takes longer than busy_timeout, and stops when its context ends.
+func TestLockWaitsWhileDatabaseIsBusy(t *testing.T) {
+	d := migrations(t)
+	ctx := t.Context()
+
+	openBusy := func(path string) *sql.DB {
+		db, err := sql.Open(
+			"sqlite",
+			"file:"+path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(40)&_txlock=immediate",
+		)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		return db
+	}
+
+	t.Run("during migration write transaction", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "busy.db")
+		db1 := openBusy(path)
+		db2 := openBusy(path)
+
+		conn1, err := db1.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn1.Close()
+
+		conn2, err := db2.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn2.Close()
+
+		release1, err := d.Runner.Lock(ctx, d, conn1, "m")
+		require.NoError(t, err)
+
+		tx, err := conn1.BeginTx(ctx, nil)
+		require.NoError(t, err)
+
+		_, err = tx.ExecContext(ctx, "CREATE TABLE items (id integer PRIMARY KEY)")
+		require.NoError(t, err)
+
+		type result struct {
+			release func(context.Context) error
+			err     error
+		}
+
+		done := make(chan result, 1)
+
+		go func() {
+			rel, lockErr := d.Runner.Lock(ctx, d, conn2, "m")
+			done <- result{rel, lockErr}
+		}()
+
+		// Hold the write lock longer than busy_timeout(40).
+		time.Sleep(200 * time.Millisecond)
+
+		require.NoError(t, tx.Commit())
+		require.NoError(t, release1(ctx))
+
+		got := <-done
+		require.NoError(t, got.err)
+		require.NoError(t, got.release(ctx))
+	})
+
+	t.Run("before lock table exists", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "create.db")
+		db1 := openBusy(path)
+		db2 := openBusy(path)
+
+		conn1, err := db1.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn1.Close()
+
+		conn2, err := db2.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn2.Close()
+
+		tx, err := conn1.BeginTx(ctx, nil)
+		require.NoError(t, err)
+
+		_, err = tx.ExecContext(ctx, "CREATE TABLE seed (id integer PRIMARY KEY)")
+		require.NoError(t, err)
+
+		type result struct {
+			release func(context.Context) error
+			err     error
+		}
+
+		done := make(chan result, 1)
+
+		go func() {
+			rel, lockErr := d.Runner.Lock(ctx, d, conn2, "m")
+			done <- result{rel, lockErr}
+		}()
+
+		time.Sleep(200 * time.Millisecond)
+		require.NoError(t, tx.Commit())
+
+		got := <-done
+		require.NoError(t, got.err)
+		require.NoError(t, got.release(ctx))
+	})
+
+	t.Run("stops when context ends", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "cancel.db")
+		db1 := openBusy(path)
+		db2 := openBusy(path)
+
+		conn1, err := db1.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn1.Close()
+
+		conn2, err := db2.Conn(ctx)
+		require.NoError(t, err)
+
+		defer conn2.Close()
+
+		tx, err := conn1.BeginTx(ctx, nil)
+		require.NoError(t, err)
+
+		defer func() { _ = tx.Rollback() }()
+
+		_, err = tx.ExecContext(ctx, "CREATE TABLE hold (id integer PRIMARY KEY)")
+		require.NoError(t, err)
+
+		waiting, cancel := context.WithTimeout(ctx, 180*time.Millisecond)
+		defer cancel()
+
+		_, err = d.Runner.Lock(waiting, d, conn2, "m")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }

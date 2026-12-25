@@ -109,10 +109,26 @@ func (parts) Lock(
 	conn *sql.Conn,
 	name string,
 ) (func(context.Context) error, error) {
-	_, err := conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+d.Quote(lockTable)+
-		" (name text NOT NULL PRIMARY KEY, owner text NOT NULL, expires_at integer NOT NULL)")
-	if err != nil {
-		return nil, err
+	create := "CREATE TABLE IF NOT EXISTS " + d.Quote(lockTable) +
+		" (name text NOT NULL PRIMARY KEY, owner text NOT NULL, expires_at integer NOT NULL)"
+
+	for {
+		_, err := conn.ExecContext(ctx, create)
+		if err == nil {
+			break
+		}
+
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		if !isBusy(err) {
+			return nil, err
+		}
+
+		if err := waitLock(ctx); err != nil {
+			return nil, err
+		}
 	}
 
 	var id [16]byte
@@ -134,19 +150,21 @@ func (parts) Lock(
 	for {
 		result, err := conn.ExecContext(ctx, take, name, owner, seconds)
 		if err != nil {
-			return nil, err
-		}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 
-		if n, err := result.RowsAffected(); err != nil {
+			if !isBusy(err) {
+				return nil, err
+			}
+		} else if n, err := result.RowsAffected(); err != nil {
 			return nil, err
 		} else if n == 1 {
 			break
 		}
 
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(lockPoll):
+		if err := waitLock(ctx); err != nil {
+			return nil, err
 		}
 	}
 
@@ -192,6 +210,40 @@ func (parts) Lock(
 
 		return err
 	}, nil
+}
+
+func waitLock(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	timer := time.NewTimer(lockPoll)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// isBusy reports SQLITE_BUSY and SQLITE_LOCKED (and their extended codes),
+// which mean another connection holds SQLite's write lock.
+func isBusy(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	if code, source := errorCode(err); source != nil {
+		primary := code & 0xff
+
+		return primary == 5 || primary == 6
+	}
+
+	msg := err.Error()
+
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
 }
 
 // DeferForeignKeys turns foreign keys off on conn, which SQLite allows only

@@ -272,16 +272,20 @@ func identifier(s string) bool {
 }
 
 func state(err error) string {
-	var e interface{ Code() int }
-	if errors.As(err, &e) {
-		return stateOfCode(e.Code(), err)
-	}
-
-	if code, source := mattnErrorCode(err); source != nil {
+	if code, source := errorCode(err); source != nil {
 		return stateOfCode(code, source)
 	}
 
 	return ""
+}
+
+func errorCode(err error) (int, error) {
+	var e interface{ Code() int }
+	if errors.As(err, &e) {
+		return e.Code(), err
+	}
+
+	return mattnErrorCode(err)
 }
 
 func mattnErrorCode(err error) (int, error) {
