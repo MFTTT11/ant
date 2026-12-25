@@ -456,3 +456,79 @@ func TestRenamedColumnRemakesTheComputedColumnThatReadsIt(t *testing.T) {
 
 	require.NotContains(t, script, "lines_note_idx")
 }
+
+// A non-ASCII string literal needs an N prefix in T-SQL or SQL Server turns it
+// into the database's code page. ASCII literals, literals that already carry N,
+// comments and quoted identifiers are left alone.
+func TestUnicodeLiterals(t *testing.T) {
+	d := migrations(t)
+
+	for in, want := range map[string]string{
+		"'Rīga'":                   "N'Rīga'",
+		"'it''s Rīga'":             "N'it''s Rīga'",
+		"N'Rīga'":                  "N'Rīga'",
+		"n'Rīga'":                  "n'Rīga'",
+		"'Riga'":                   "'Riga'",
+		"''":                       "''",
+		"('Rīga')":                 "(N'Rīga')",
+		"COALESCE([a], 'Rīga')":    "COALESCE([a], N'Rīga')",
+		"[city] IN ('Rīga', 'a')":  "[city] IN (N'Rīga', 'a')",
+		"[pilsēta] = 'Riga'":       "[pilsēta] = 'Riga'",
+		`[pilsēta] = 'Rīga'`:       `[pilsēta] = N'Rīga'`,
+		`"pilsēta" = 'Riga'`:       `"pilsēta" = 'Riga'`,
+		"-- 'Rīga'\n'a'":           "-- 'Rīga'\n'a'",
+		"/* 'Rīga' */ 'a'":         "/* 'Rīga' */ 'a'",
+		"CASE WHEN 1=1 THEN'Rīga'": "CASE WHEN 1=1 THEN N'Rīga'",
+	} {
+		require.Equal(t, want, unicodeLiterals(in), in)
+	}
+
+	require.True(t, d.Inspector.SameExpression(d, "'Rīga'", "(N'Rīga')"))
+}
+
+// Non-ASCII defaults, checks, filtered indexes and generated columns emit N
+// prefixes so SQL Server stores the text as written.
+func TestUnicodeDefaultDDL(t *testing.T) {
+	d := migrations(t)
+
+	table := &schema.Table{
+		Name: "offices",
+		Columns: []*schema.Column{
+			{Name: "id", Type: "bigint", Identity: true},
+			{Name: "city", Type: "nvarchar(100)", Default: "'Rīga'"},
+			{Name: "tag", Type: "nvarchar(100)", Generated: "COALESCE([city], 'Jūrmala')"},
+		},
+		PrimaryKey: &schema.Key{Name: "offices_pkey", Columns: []string{"id"}},
+		Checks: []*schema.Check{
+			{Name: "offices_city_check", Expr: "[city] <> 'Ādaži'"},
+		},
+		Indexes: []*schema.Index{{
+			Name:  "offices_city_idx",
+			Parts: []schema.IndexPart{{Column: "city"}},
+			Where: "[city] = 'Rīga'",
+		}},
+	}
+
+	plan, err := schema.Diff(&schema.Schema{}, &schema.Schema{Tables: []*schema.Table{table}})
+	require.NoError(t, err)
+
+	script, err := schema.Script(d, plan)
+	require.NoError(t, err)
+
+	require.Contains(t, script, "[city] nvarchar(100) NOT NULL DEFAULT (N'Rīga')")
+	require.Contains(t, script, "COALESCE([city], N'Jūrmala')")
+	require.Contains(t, script, "CHECK ([city] <> N'Ādaži')")
+	require.Contains(t, script, "WHERE [city] = N'Rīga'")
+
+	changed := &schema.Schema{Tables: []*schema.Table{table}}
+	updated := changed.Clone()
+	updated.Tables[0].Columns[1].Default = "'Liepāja'"
+
+	alterPlan, err := schema.Diff(changed, updated)
+	require.NoError(t, err)
+
+	alterScript, err := schema.Script(d, alterPlan)
+	require.NoError(t, err)
+
+	require.Contains(t, alterScript, "ALTER TABLE [offices] ADD DEFAULT (N'Liepāja') FOR [city]")
+}

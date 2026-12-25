@@ -506,7 +506,12 @@ func definition(d *schema.Dialect, c *schema.Column) string {
 // the expression.
 func column(d *schema.Dialect, c *schema.Column) string {
 	if c.Generated != "" {
-		out := fmt.Sprintf("%s AS CAST((%s) AS %s) PERSISTED", d.Quote(c.Name), c.Generated, c.Type)
+		out := fmt.Sprintf(
+			"%s AS CAST((%s) AS %s) PERSISTED",
+			d.Quote(c.Name),
+			unicodeLiterals(c.Generated),
+			c.Type,
+		)
 
 		if !c.Nullable {
 			out += " NOT NULL"
@@ -556,8 +561,9 @@ func addedColumn(d *schema.Dialect, c *schema.Column) string {
 	return out
 }
 
-// defaultValue writes a default in parentheses, and a bit's true or false as
-// 1 or 0, which is all T-SQL reads for one.
+// defaultValue writes a default in parentheses, a bit's true or false as
+// 1 or 0 (which is all T-SQL reads for one), and any non-ASCII string literal
+// with an N prefix so SQL Server keeps its characters.
 func defaultValue(c *schema.Column) string {
 	def := c.Default
 
@@ -570,7 +576,81 @@ func defaultValue(c *schema.Column) string {
 		}
 	}
 
-	return "(" + def + ")"
+	return "(" + unicodeLiterals(def) + ")"
+}
+
+// unicodeLiterals prefixes non-ASCII single-quoted string literals with N so
+// SQL Server does not convert them to the database's code page.
+func unicodeLiterals(expr string) string {
+	if isASCII(expr) {
+		return expr
+	}
+
+	var b strings.Builder
+
+	for i := 0; i < len(expr); {
+		c := expr[i]
+
+		switch {
+		case strings.HasPrefix(expr[i:], "--"):
+			end := skipLine(expr, i)
+			b.WriteString(expr[i:end])
+
+			i = end
+		case strings.HasPrefix(expr[i:], "/*"):
+			end := skipBlock(expr, i)
+			b.WriteString(expr[i:end])
+
+			i = end
+		case (c == 'N' || c == 'n') && i+1 < len(expr) && expr[i+1] == '\'' &&
+			(i == 0 || !isWord(expr[i-1])):
+			end := skipQuoted(expr, i+1, '\'')
+			b.WriteString(expr[i:end])
+
+			i = end
+		case c == '\'':
+			end := skipQuoted(expr, i, '\'')
+			lit := expr[i:end]
+
+			if end > i+1 && expr[end-1] == '\'' && !isASCII(lit) {
+				if i > 0 && isWord(expr[i-1]) {
+					b.WriteByte(' ')
+				}
+
+				b.WriteByte('N')
+			}
+
+			b.WriteString(lit)
+
+			i = end
+		case c == '[':
+			end := skipQuoted(expr, i, ']')
+			b.WriteString(expr[i:end])
+
+			i = end
+		case c == '"':
+			end := skipQuoted(expr, i, '"')
+			b.WriteString(expr[i:end])
+
+			i = end
+		default:
+			b.WriteByte(c)
+
+			i++
+		}
+	}
+
+	return b.String()
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func unique(d *schema.Dialect, k *schema.Key) string {
@@ -578,7 +658,7 @@ func unique(d *schema.Dialect, k *schema.Key) string {
 }
 
 func check(d *schema.Dialect, c *schema.Check) string {
-	return fmt.Sprintf("CONSTRAINT %s CHECK (%s)", d.Quote(c.Name), c.Expr)
+	return fmt.Sprintf("CONSTRAINT %s CHECK (%s)", d.Quote(c.Name), unicodeLiterals(c.Expr))
 }
 
 func foreignKey(d *schema.Dialect, k *schema.ForeignKey) string {
@@ -689,7 +769,7 @@ func createIndex(d *schema.Dialect, ref schema.Ref, i *schema.Index) (string, er
 	}
 
 	if i.Where != "" {
-		b.WriteString(" WHERE " + i.Where)
+		b.WriteString(" WHERE " + unicodeLiterals(i.Where))
 	}
 
 	return b.String(), nil
