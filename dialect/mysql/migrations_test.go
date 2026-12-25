@@ -48,6 +48,73 @@ func TestSplit(t *testing.T) {
 	require.Equal(t, "SELECT 1", got[3])
 }
 
+// A routine without DELIMITER splits at its closing END even with END CASE
+// statements, nested BEGIN ... END blocks, or a dot-qualified column named
+// after a block keyword such as NEW.end (#735).
+func TestSplitRoutineCasesAndNestedBlocks(t *testing.T) {
+	for _, target := range []struct {
+		name string
+		d    any
+	}{
+		{"mysql", Dialect},
+		{"mariadb", MariaDB},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			d := migrations(t, target.d)
+
+			for name, script := range map[string]string{
+				"end case statement": `
+CREATE PROCEDURE p(x INT)
+BEGIN
+  CASE x WHEN 1 THEN SELECT 1; ELSE SELECT 2; END CASE;
+END;
+
+INSERT INTO t VALUES (1);`,
+				"nested begin end": `
+CREATE PROCEDURE p()
+BEGIN
+  BEGIN
+    SELECT 1;
+  END;
+END;
+
+INSERT INTO t VALUES (1);`,
+				"begin inside case statement": `
+CREATE PROCEDURE p(x INT)
+BEGIN
+  CASE x
+    WHEN 1 THEN
+      BEGIN
+        SELECT 1;
+      END;
+    ELSE
+      SELECT CASE WHEN x = 2 THEN 2 ELSE 3 END;
+  END /* close */ CASE;
+END;
+
+INSERT INTO t VALUES (1);`,
+				"dot-qualified keyword column names": `
+CREATE TRIGGER tr BEFORE INSERT ON t FOR EACH ROW
+BEGIN
+  SET NEW.end = 1;
+  SET NEW.begin = 2;
+  SET NEW.case = 3;
+  SET ` + "`NEW`" + `.end = NEW.end + 1;
+END;
+
+INSERT INTO t VALUES (1);`,
+			} {
+				t.Run(name, func(t *testing.T) {
+					got := d.Runner.Split(d, script)
+					require.Len(t, got, 2, "%q", got)
+					require.True(t, strings.HasSuffix(got[0], "END"), "%q", got[0])
+					require.Equal(t, "INSERT INTO t VALUES (1)", got[1])
+				})
+			}
+		})
+	}
+}
+
 // A DELIMITER line sets the terminator until the next one, as mysqldump writes
 // for a trigger or a routine, and the line is not sent to the server (#643).
 func TestSplitDelimiter(t *testing.T) {

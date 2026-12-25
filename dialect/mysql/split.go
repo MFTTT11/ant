@@ -178,12 +178,24 @@ func skipBlock(s string, i int) int {
 // 1065. A version comment such as /*!50001 CREATE VIEW ...*/, which mysqldump
 // writes, is one where the server runs it.
 func (p parts) Split(d *schema.Dialect, script string) []string {
-	var out []string
+	type blockKind uint8
 
-	start := 0
+	const (
+		blockBegin blockKind = iota
+		blockCase
+	)
+
+	var (
+		out      []string
+		blocks   []blockKind
+		start    int
+		words    int
+		routine  bool
+		afterDot bool
+		last     string
+	)
+
 	delim := ";"
-	routine, body, cases, words := false, 0, 0, 0
-	last := ""
 
 	flush := func(end int) {
 		statement := strings.TrimSpace(script[start:end])
@@ -191,29 +203,35 @@ func (p parts) Split(d *schema.Dialect, script string) []string {
 			out = append(out, statement)
 		}
 
-		routine, body, cases, words, last = false, 0, 0, 0, ""
+		routine, words, afterDot, last = false, 0, false, ""
+		blocks = blocks[:0]
 	}
 
 	for i := 0; i < len(script); {
 		c := script[i]
 
 		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+			i++
 		case c == '\'' || c == '"':
 			i = skipQuoted(script, i, c, true)
+			afterDot, last = false, ""
 		case c == '`':
 			i = skipQuoted(script, i, c, false)
+			afterDot, last = false, ""
 		case isComment(script, i):
 			i = skipLine(script, i)
 		case strings.HasPrefix(script[i:], "/*"):
 			i = skipBlock(script, i)
-		case strings.HasPrefix(script[i:], delim) && (body == 0 || delim != ";"):
+		case strings.HasPrefix(script[i:], delim) && (len(blocks) == 0 || delim != ";"):
 			flush(i)
 			i += len(delim)
 			start = i
 		case isWord(c):
-			if next, end, ok := delimiterLine(script, i); ok && body == 0 &&
+			if next, end, ok := delimiterLine(script, i); ok && len(blocks) == 0 &&
 				len(tokens(p.executed(strings.TrimSpace(script[start:i])), true)) == 0 {
 				delim, i, start = next, end, end
+				afterDot, last = false, ""
 
 				continue
 			}
@@ -224,6 +242,13 @@ func (p parts) Split(d *schema.Dialect, script string) []string {
 				end++
 			}
 
+			if afterDot {
+				afterDot, last = false, ""
+				i = end
+
+				continue
+			}
+
 			word := strings.ToUpper(script[i:end])
 			words++
 
@@ -232,30 +257,29 @@ func (p parts) Split(d *schema.Dialect, script string) []string {
 				word == "EVENT"):
 				routine = true
 			case routine && word == "BEGIN":
-				body++
-			case body > 0 && word == "CASE" && last != "END":
-				cases++
-			case body > 0 && last == "END":
+				blocks = append(blocks, blockBegin)
+			case len(blocks) > 0 && word == "CASE" && last != "END":
+				blocks = append(blocks, blockCase)
+			case len(blocks) > 0 && last == "END":
 				// END IF, END LOOP, END CASE and the like close what they
-				// name, which was not counted.
-			case body > 0 && word == "END":
-				if next := nextWord(
-					script,
-					end,
-				); next != "IF" && next != "LOOP" && next != "WHILE" &&
-					next != "REPEAT" &&
-					next != "CASE" {
-					if cases > 0 {
-						cases--
-					} else {
-						body--
+				// name, and END CASE already popped its CASE at END.
+			case len(blocks) > 0 && word == "END":
+				switch nextWord(script, end) {
+				case "IF", "LOOP", "WHILE", "REPEAT":
+				case "CASE":
+					if blocks[len(blocks)-1] == blockCase {
+						blocks = blocks[:len(blocks)-1]
 					}
+				default:
+					blocks = blocks[:len(blocks)-1]
 				}
 			}
 
 			last = word
 			i = end
 		default:
+			afterDot = c == '.'
+			last = ""
 			i++
 		}
 	}
@@ -379,18 +403,28 @@ func delimiterLine(s string, i int) (string, int, bool) {
 	return delim, k, true
 }
 
-// nextWord returns the word after i, in upper case, past white space.
+// nextWord returns the word after i, in upper case, past white space and
+// comments.
 func nextWord(s string, i int) string {
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-		i++
+	for i < len(s) {
+		switch c := s[i]; {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+			i++
+		case isComment(s, i):
+			i = skipLine(s, i)
+		case strings.HasPrefix(s[i:], "/*"):
+			i = skipBlock(s, i)
+		default:
+			end := i
+			for end < len(s) && isWord(s[end]) {
+				end++
+			}
+
+			return strings.ToUpper(s[i:end])
+		}
 	}
 
-	end := i
-	for end < len(s) && isWord(s[end]) {
-		end++
-	}
-
-	return strings.ToUpper(s[i:end])
+	return ""
 }
 
 // implicit are the statements MySQL commits the transaction before and after,
